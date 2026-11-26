@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Database Index captions</title>
+<style>
+  body { margin: 0; }
+  #caption {
+    position: absolute;
+    inset: auto 20px 26px;
+    width: max-content;
+    max-width: calc(100vw - 40px);
+    box-sizing: border-box;
+    margin: auto;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: var(--caption-bg);
+    color: var(--caption-text);
+    text-align: center;
+    font: 600 17px/21px Inter, "Segoe UI", sans-serif;
+  }
+</style>
+<div id="caption" hidden></div>
+<script>
+  window.mountCaptions = ({ cues, theme }) => {
+    const caption = document.querySelector('#caption');
+    caption.style.setProperty('--caption-bg', theme.background);
+    caption.style.setProperty('--caption-text', theme.text);
+    window.seekCaption = (seconds) => {
+      const cue = cues.find(({ start, end }) => start <= seconds && seconds < end);
+      caption.hidden = !cue;
+      caption.textContent = cue?.text ?? '';
+      return caption.textContent;
+    };
+    return document.fonts.ready;
+  };
+</script>

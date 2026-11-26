@@ -1,0 +1,24 @@
+[draft_portrait]
+width = 360
+height = 640
+fps = 15
+
+[preview_portrait]
+width = 540
+height = 960
+fps = 30
+
+[production_portrait]
+width = 1080
+height = 1920
+fps = 30
+
+[preview_landscape]
+width = 854
+height = 480
+fps = 30
+
+[production_landscape]
+width = 1920
+height = 1080
+fps = 60

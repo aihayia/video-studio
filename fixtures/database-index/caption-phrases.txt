@@ -1,0 +1,6 @@
+How does a database find one order among millions?
+Say we want the total for order forty-two. | A sequential scan reads through the table | and checks each row. | It finds our order here, | then keeps going to check for other matches.
+A B-tree index stores ordered keys | separately from these rows. | Think of it as a tree of pages. | The keys at the top tell us | which page to try next. | At the leaves, the entries point back | to rows in the table.
+Start at the root. | Forty-two is between thirty-seven and sixty-five, | so follow the middle branch. | In that leaf, find forty-two | and follow its row reference back to the table. | That's where we read the total. | The other branches can stay untouched | for this lookup.
+As a table grows, a full scan | has more rows to check. | For a single key, a B-tree | typically adds levels much more slowly. | This sketch shows growth. | If a query returns many rows, | the database may still choose a sequential scan.
+Faster lookups can cost storage | and extra work on writes.

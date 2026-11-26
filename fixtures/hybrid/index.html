@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Hybrid render fixture</title>
+<style>
+  body { margin: 0; }
+  main { position: relative; overflow: hidden; width: 360px; height: 640px; }
+  svg, img { position: absolute; inset: 0; width: 100%; height: 100%; }
+  text { font: 22px Inter, sans-serif; fill: var(--text); }
+</style>
+<main aria-label="Hybrid animation">
+  <svg viewBox="0 0 360 640" aria-hidden="true">
+    <rect id="back-band" x="32" y="316" width="296" height="8"/>
+    <text x="32" y="72">Hybrid render</text>
+  </svg>
+  <img id="native" alt="">
+  <svg viewBox="0 0 360 640" aria-hidden="true">
+    <rect id="front-badge" x="190" y="310" width="24" height="20" rx="4"/>
+    <rect id="playhead" y="604" height="4" fill="var(--text)"/>
+  </svg>
+</main>
+<script>
+  window.mountFixture = ({ theme, frames, fps, travel }) => {
+    const stage = document.querySelector('main');
+    const native = document.querySelector('#native');
+    stage.style.background = theme.background;
+    stage.style.setProperty('--text', theme.text);
+    let current = -1;
+
+    window.seekFrame = async (frame) => {
+      if (!Number.isInteger(frame) || frame < 0 || frame >= frames.length) {
+        throw new RangeError(`Frame ${frame} is out of range`);
+      }
+      native.src = frames[frame];
+      await native.decode();
+      const phase = frame / (frames.length - 1);
+      const position = travel * (1 - Math.abs(2 * phase - 1));
+      native.style.transform = `translateX(${position}px)`;
+      window.drawLive(frame, theme);
+      current = frame;
+    };
+    window.nextFrame = () => window.seekFrame((current + 1) % frames.length);
+    window.playFixture = async (onFrame = () => {}) => {
+      current = -1;
+      const start = performance.now();
+      for (let index = 0; index < frames.length; index++) {
+        await window.nextFrame();
+        await onFrame(index);
+        const delay = start + (index + 1) * 1000 / fps - performance.now();
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    };
+    return document.fonts.ready.then(() => window.seekFrame(0));
+  };
+</script>

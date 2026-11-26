@@ -1,0 +1,31 @@
+# AI Programming Explainer implementation plan
+
+The MVP takes a programming topic or source material through research, storyboard, native animation, local review, and MP4 export. Start by proving that Manim and live web animation can share a frame and timeline. Use that result to produce the Database Index pilot, then build the reusable workflow and editor around the pilot.
+
+The [v1.4 design](../../AI_PROGRAMMING_EXPLAINER_PLAN_v1.4.md) defines the requirements and MVP checklist (§20). This roadmap turns the sequence in §§15 and 21 into implementation milestones and acceptance checks.
+
+## Starting point
+
+The root repository tracks the design, agent skills, and Git workflow scripts. It has no first-party application scaffold or test suite yet. Local references are OpenMontage at `2e003e6` for pre-production and HyperFrames at `ef916399c` for editor interactions. HyperFrames' `packages/studio/src/components/nle/useTimelineEditCallbacks.ts` is a candidate to inspect when implementing timeline editing. Rendering and composition belong to the first-party pipeline.
+
+Keep the storyboard engine-independent. The Manim adapter owns native rendering and alpha artifacts. The web runtime owns live frame seeking. The compositor owns the timeline and external transforms. AI and the editor use the same revision-checked project contract, with `editor_project.json` as the source of truth for editable timeline data and native sources stored separately.
+
+## Implementation sequence
+
+| Phase | Outcome | Depends on | Acceptance and verification | Status |
+|---|---|---|---|---|
+| [PH01 — Foundation and hybrid render PoC](tasks/ph01/README.md) | Set up the Python environment, FFmpeg, a minimal adapter and registry, render profiles, and initial design tokens. Build a short portrait fixture with a transparent Manim layer and live HTML/SVG/JS in the same composition. | — | On the local machine, render a 10–15 second clip with verified alpha and z-order. Check that internal motion and external keyframes run together, that random seek matches sequential playback and export at sampled frames, and that editing live source or an external transform reuses the Manim artifact. Record render timings and use the results to select the web renderer. | Complete |
+| [PH02 — Database Index pilot](tasks/ph02/README.md) | Produce the 60–90 second portrait video using manually authored project files and the PoC pipeline. Use an accurate table-scan and B-tree or B+tree explanation. Establish the visual identity, narration timing, and scene transitions. | PH01 | Review the concept and storyboard with the user. Verify the technical explanation, audio/visual sync and phone legibility. Export a 1080 × 1920 MP4 and review it for publication readiness. | In progress |
+| PH03 — Production skills and patterns | Capture the pilot workflow in Codex skills and a knowledge library, covering research, technical validation, script/storyboard, native animation, audio sync, and review. | PH02 | Demonstrate at least five visual explanation patterns with examples and previews. Use the workflow to produce a technically reviewed storyboard and native scene. | Planned |
+| PH04 — Reusable components | Extract components that recur in real scenes, keeping simulation and semantic specifications independent of Manim. Share design tokens across engines and define portrait and landscape layouts where needed. | PH02, PH03 | Test simulation behavior independently of rendering. Reuse an extracted component in another scene and review rendered layouts in both aspect ratios. | Planned |
+| PH05 — Production CLI and local editor | Add project creation, validation, selective render and export commands, plus a minimal editor for preview, scene/layer timeline, native source, audio and subtitles. Implement pre-production for topic, article/body text, document and existing script inputs by extending the pilot workflow. | PH01–PH04 | Exercise all four inputs. Preserve supplied narration unless editing is requested and allow a scene-level revision. In a hybrid project, seek, trim, change playback rate, edit keyframes and layer source, replace and retime audio, edit subtitles, save, reopen and export the saved revision. Reject stale writes and verify that source changes and anchor/event dependencies invalidate only affected artifacts. | Planned |
+| PH06 — Quality control and repair | Add technical validation, frame extraction, visual and motion review, and a bounded repair loop with human approval. | PH05 | Exercise invalid assets and manifests, failed renders, and repair limited to the affected scene or layer. Verify frame boundaries, trim, playback rate, pivot, z-order, alpha, cache invalidation and preview/export agreement. Review technical accuracy and asset rights independently of the quality score. | Planned |
+| PH07 — Production validation | Produce and review five publication-ready videos, including the pilot if it passes final review. Capture time, cost, and reuse observations to guide the next iteration. | PH06 | Verify final exports and commercial-use records for each video. Prepare thumbnail, title and description, and record production time, render time, AI cost and manual editing effort. | Planned |
+
+When a phase needs upstream behavior, inspect the relevant code and dependencies at the selected commit. Integrate suitable code behind the first-party interface, verify behavior with project-owned tests, and record provenance and required notices in `docs/reuse-registry.md` at the time of reuse. Verify asset rights in `assets/licenses.json` as assets enter production.
+
+## Decisions and prerequisites
+
+- **PH01 results.** The workspace-local toolchain rendered and verified the 12-second portrait fixture. Use Chromium capture for the local pilot. Fractional source-frame sampling and production-resolution performance remain open. [Fixture results](tasks/ph01/hybrid-fixture/plan.md)
+- **PH02 audio and art direction.** Choose the narration source after checking commercial-use terms and timing suitability. Confirm the visual concept and storyboard before completing the pilot.
+- **Schedule.** The phase dependencies above are the proposed execution order. Estimate delivery dates after measuring the local PoC and pilot.

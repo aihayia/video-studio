@@ -1,0 +1,19 @@
+{
+  "background": "#0B101A",
+  "primary": "#63DDC1",
+  "secondary": "#769BC7",
+  "highlight": "#F5BC62",
+  "success": "#63DDC1",
+  "error": "#F87171",
+  "text": "#F1F5F9",
+  "muted": "#94A3B8",
+  "stroke_width": 2,
+  "corner_radius": 0.15,
+  "typography": {
+    "headline": "Inter",
+    "body": "Inter",
+    "code": "JetBrains Mono",
+    "metrics": "JetBrains Mono",
+    "formula": "LaTeX"
+  }
+}

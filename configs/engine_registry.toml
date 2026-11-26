@@ -1,0 +1,8 @@
+[manim]
+status = "implemented"
+adapter = "src.engines.manim.adapter:ManimAdapter"
+renderer = "cairo"
+transparent = true
+
+[web]
+status = "planned"

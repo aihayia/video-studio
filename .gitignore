@@ -1,2 +1,4 @@
 OpenMontage/
 hyperframes/
+.local-render/
+__pycache__/
