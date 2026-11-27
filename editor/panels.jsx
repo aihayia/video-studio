@@ -1,9 +1,12 @@
 import React, { useEffect, useRef } from 'react';
 import { clock } from './playback.js';
 
-export function Preview({ project, playback, caption, loading }) {
+export function Preview({ project, playback, caption, loading, framing }) {
   const { frame, ready, playing, error, videoProps, toggle, seek } = playback;
   const fps = project?.fps ?? 30;
+  const style = framing && {
+    transform: `translate(${framing.x / project.width * 100}%, ${framing.y / project.height * 100}%) scale(${framing.scale})`,
+  };
   const timecode = `${clock(frame / fps)}:${String(frame % fps).padStart(2, '0')}`;
   let message = 'Loading pilot…';
   if (error) message = error;
@@ -17,7 +20,7 @@ export function Preview({ project, playback, caption, loading }) {
     </div>
     <div id="stage" className="stage" tabIndex={0} aria-label="Preview monitor">
       <div id="preview-frame" className="preview-frame" hidden={!ready}>
-        <video id="video" playsInline preload="metadata" aria-label="Database Index pilot" {...videoProps} />
+        <video id="video" playsInline preload="metadata" aria-label="Database Index pilot" style={style} {...videoProps} />
         <div id="preview-caption" className="preview-caption" hidden={!caption}>{caption}</div>
       </div>
       <div id="media-status" role="status" hidden={ready}>{message}</div>
@@ -80,6 +83,35 @@ export function TrimForm({ scene, values, onChange, onSave, status, disabled, ca
       </button>
     </div>
     <output id="trim-status" role="status">{status}</output>
+  </form>;
+}
+
+export function FramingForm({ scene, values, onChange, onSave, status, disabled, canSave, reset, discard }) {
+  if (!scene || scene.endFrame - scene.startFrame < 2) return null;
+  return <form id="framing-form" className="subtitle-form" aria-label="Picture framing" onSubmit={onSave}>
+    <h2>Picture framing</h2>
+    {values?.map((key, index) => <fieldset key={index} disabled={disabled}>
+      <legend>Keyframe {index + 1}</legend>
+      <div className="framing-values">
+        {Object.entries({ frame: 'Source frame', x: 'X offset (px)', y: 'Y offset (px)', scale: 'Scale' })
+          .map(([field, label]) => <label key={field}>{label}<input type="number" required
+            step={field === 'frame' ? '1' : 'any'} value={key[field]}
+            min={field === 'frame' ? scene.startFrame : field === 'scale' ? 0 : undefined}
+            max={field === 'frame' ? scene.endFrame - 1 : undefined}
+            onChange={(event) => onChange(values.map((item, position) =>
+              position === index ? { ...item, [field]: event.target.value } : item))} /></label>)}
+      </div>
+    </fieldset>)}
+    <div className="subtitle-actions">
+      {!values && <button type="button" disabled={disabled} onClick={() => onChange([
+        { frame: scene.startFrame, x: 0, y: 0, scale: 1 },
+        { frame: scene.endFrame - 1, x: 0, y: 0, scale: 1 },
+      ])}>Add keyframes</button>}
+      <button id="save-framing" type="submit" disabled={!canSave}>Save framing</button>
+      {values && <button type="button" disabled={disabled} onClick={reset}>Reset framing</button>}
+      {discard && <button type="button" disabled={disabled} onClick={discard}>Discard framing changes</button>}
+    </div>
+    <output id="framing-status" role="status">{status}</output>
   </form>;
 }
 
