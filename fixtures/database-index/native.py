@@ -1,32 +1,17 @@
-import json
 import math
-from pathlib import Path
 
 from manim import (
-    DOWN, LEFT, RIGHT, UP, Arrow, Create, Dot, FadeIn, Indicate, Line, RoundedRectangle,
-    Scene, Text, Transform, VGroup, VMobject, config,
+    DOWN, LEFT, RIGHT, UP, Arrow, Create, FadeIn, Indicate, Line, RoundedRectangle,
+    Transform, VGroup, VMobject,
 )
 
 
-THEME = json.loads((Path(__file__).resolve().parents[2] / 'configs/themes/default.json').read_text())
-BACKGROUND = THEME['background']
+from hook import ACCENT, MUTED, PRIMARY, SECONDARY, TEXT, THEME, Hook, label
+
+
 PANEL = '#172338'
-PRIMARY = THEME['primary']
-ACCENT = THEME['highlight']
-TEXT = THEME['text']
-MUTED = THEME['muted']
-SECONDARY = THEME['secondary']
-FONT = 'Segoe UI'
-MONO = 'Consolas'
 ORDERS = (73, 12, 42, 81, 18, 55, 37, 65, 29)
 TOTALS = ('19.50', '36.00', '84.00', '18.90', '60.00', '11.25', '42.00', '29.90', '70.00')
-config.frame_width = 9
-config.frame_height = 16
-config.background_color = BACKGROUND
-
-
-def label(value, size=28, color=TEXT, *, code=False):
-    return Text(value, font=MONO if code else FONT, font_size=size, color=color)
 
 
 def panel(width, height, stroke=SECONDARY):
@@ -41,7 +26,7 @@ def card(value, width, height, color=TEXT, size=28):
     return VGroup(border, label(value, size, color, code=True).move_to(border))
 
 
-class DatabaseIndex(Scene):
+class DatabaseIndex(Hook):
     def construct(self):
         # At 15 fps, 0.2-second increments land on both whole frames and whole milliseconds.
         for end, scene in ((5, self.hook), (20, self.table_scan), (40, self.ordered_keys),
@@ -50,32 +35,10 @@ class DatabaseIndex(Scene):
             scene()
             self.wait_until_time(end)
 
-    def wait_until_time(self, seconds):
-        remaining = round((seconds - self.renderer.time) * config.frame_rate)
-        if remaining < 0:
-            raise ValueError(f'Animation reached {self.renderer.time:.3f}s before the {seconds}s cue')
-        if remaining:
-            self.wait(remaining / config.frame_rate)
-
-    def heading(self, descriptor, title):
-        eyebrow = label(descriptor, 22, PRIMARY).move_to(UP * 6.72)
-        heading = label(title, 41).move_to(UP * 5.86)
-        self.add(eyebrow, heading)
-
     def query(self):
         sql = label('SELECT total FROM orders\nWHERE order_no = 42;', 28, code=True)
         query_panel = panel(7.65, 1.5).move_to(UP * 4.42)
         self.add(query_panel, sql.move_to(query_panel))
-
-    def hook(self):
-        self.heading('DATABASE INDEXES', 'Find one order')
-        grid = VGroup(*[Dot(radius=0.07, color=MUTED) for _ in range(99)])
-        grid.arrange_in_grid(rows=9, cols=11, buff=0.45).move_to(UP * 0.65)
-        target = grid[51]
-        value = label('42', 45, PRIMARY, code=True).move_to(DOWN * 3.4)
-        self.play(FadeIn(grid), run_time=0.8)
-        self.wait(1.2)
-        self.play(target.animate.set_color(PRIMARY).scale(2.5), FadeIn(value), run_time=1)
 
     def table_scan(self):
         self.heading('LOOKUP 1', 'Sequential scan')

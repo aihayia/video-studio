@@ -115,6 +115,24 @@ export function FramingForm({ scene, values, onChange, onSave, status, disabled,
   </form>;
 }
 
+export function HookForm({ hook, status, disabled, onChange, onSave }) {
+  return <form id="hook-form" className="subtitle-form" aria-label="Native Hook source"
+    onSubmit={(event) => { event.preventDefault(); onSave(hook.source); }}>
+    <h2>Native Hook</h2>
+    {hook && <>
+      <label>Manim source<textarea value={hook.source} onChange={(event) => onChange(event.target.value)}
+        disabled={disabled} rows={12} spellCheck={false} required /></label>
+      <div className="subtitle-actions">
+        <button type="submit" disabled={disabled || !hook.source.trim()}>Render and save Hook</button>
+        {hook.replacement && <button type="button" disabled={disabled} onClick={() => onSave(null)}>
+          Restore original Hook
+        </button>}
+      </div>
+    </>}
+    <output id="hook-status" role="status">{status}</output>
+  </form>;
+}
+
 export function Captions({ subtitles, scene, currentCue, selected, onSelect, ready, children }) {
   const list = useRef(null);
   const active = useRef(null);

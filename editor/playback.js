@@ -127,7 +127,7 @@ export function usePlayback(project, startFrame) {
   return {
     frame, ready, playing, error, seek, toggle,
     videoProps: {
-      ref: video, src: project?.available ? '/media/video' : undefined,
+      ref: video, src: project?.available ? project.videoSource : undefined,
       onLoadedMetadata: checkMetadata,
       onError: () => setError('Pilot video could not be loaded'),
       onPlay: () => setPlaying(true),

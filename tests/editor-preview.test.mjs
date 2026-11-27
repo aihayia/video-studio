@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 
 import { createPreviewServer } from '../scripts/preview-editor.mjs';
+import { ProjectError } from '../scripts/editor-project.mjs';
 
 const run = promisify(execFile);
 const pilotMediaDirectory = resolve(process.env.VIDEO_STUDIO_TEST_MEDIA ?? '.local-render/database-index');
@@ -73,6 +74,56 @@ test('subtitle revisions round-trip and reject stale or invalid edits', async (t
 
 const chrome = process.env.VIDEO_STUDIO_CHROME;
 
+test('Hook renders publish only against the requested revision and can be restored', async (t) => {
+  let finishRender;
+  let renderStarted;
+  let fail = false;
+  const url = await serve(t, {
+    renderHook: async ({ cleanVideo, output }) => {
+      if (fail) throw new ProjectError(422, 'The Hook must render exactly 5 seconds.');
+      if (renderStarted) {
+        await new Promise((resolve) => { finishRender = resolve; renderStarted(); });
+      }
+      await copyFile(cleanVideo, output);
+    },
+  });
+  const load = async () => (await fetch(`${url}/pilot`)).json();
+  const write = (route, body) => fetch(`${url}/pilot/${route}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const initial = await load();
+  assert.equal((await fetch(`${url}/pilot/hook`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: 'http://other.local' },
+    body: JSON.stringify({ expectedRevision: initial.revision, source: null }),
+  })).status, 403);
+  const original = await (await fetch(`${url}/pilot/hook`)).json();
+  assert.match(original.source, /class Hook/);
+  const source = original.source.replace('Find one order', 'Find an order');
+  const saved = await write('hook', { expectedRevision: initial.revision, source });
+  assert.equal(saved.status, 200);
+  const edited = await load();
+  assert.notEqual(edited.videoSource, initial.videoSource);
+  assert.equal((await fetch(url + edited.videoSource, { headers: { Range: 'bytes=4-7' } })).status, 206);
+  assert.equal((await (await fetch(`${url}/pilot/hook`)).json()).source, source);
+  fail = true;
+  assert.equal((await write('hook', { expectedRevision: edited.revision, source })).status, 422);
+  assert.equal((await load()).revision, edited.revision);
+  fail = false;
+
+  const started = new Promise((resolve) => { renderStarted = resolve; });
+  const rendering = write('hook', { expectedRevision: edited.revision, source });
+  await started;
+  assert.equal((await write('trim', { expectedRevision: edited.revision, sceneIndex: 0, inFrame: 1, outFrame: 150 })).status, 200);
+  finishRender();
+  assert.equal((await rendering).status, 409);
+  const newer = await load();
+  assert.equal(newer.videoSource, edited.videoSource);
+  assert.equal((await write('hook', { expectedRevision: newer.revision, source: null })).status, 200);
+  const restored = await load();
+  assert.equal(restored.videoSource, initial.videoSource);
+  assert.equal(restored.scenes[0].inFrame, 1);
+});
+
 test('picture keyframes survive trim, reject stale saves, and reset', async (t) => {
   const url = await serve(t);
   const load = async () => (await fetch(`${url}/pilot`)).json();
@@ -99,6 +150,85 @@ async function localFFmpeg() {
   const installs = await readdir('.local-render/ffmpeg', { withFileTypes: true });
   return resolve('.local-render/ffmpeg', installs.find((entry) => entry.isDirectory()).name, 'bin/ffmpeg.exe');
 }
+
+test('browser renders the Hook in Docker and exports the saved picture', {
+  skip: !chrome || process.env.VIDEO_STUDIO_TEST_HOOK_WORKER !== '1',
+}, async (t) => {
+  const mediaDirectory = await mkdtemp(join(tmpdir(), 'video-hook-'));
+  t.after(() => rm(mediaDirectory, { recursive: true, force: true }));
+  for (const file of ['database-index-clean-preview.mp4', 'database-index-synthetic.vtt']) {
+    await copyFile(join(pilotMediaDirectory, file), join(mediaDirectory, file));
+  }
+  const url = await serve(t, { mediaDirectory });
+  const browser = await chromium.launch({ executablePath: chrome });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(url);
+  const openHook = () => page.getByRole('button', { name: 'Hook', exact: true }).click();
+  await openHook();
+  const editor = page.getByLabel('Manim source');
+  await editor.waitFor();
+  const original = await editor.inputValue();
+  const edited = original.replace('config.background_color = BACKGROUND', "config.background_color = '#ff0000'");
+  const render = page.getByRole('button', { name: 'Render and save Hook' });
+  const submit = async (source) => {
+    await editor.fill(source);
+    const response = page.waitForResponse((res) => res.url().endsWith('/pilot/hook') && res.request().method() === 'PUT',
+      { timeout: 240_000 });
+    await render.click();
+    return response;
+  };
+  const result = await submit(edited);
+  assert.equal(result.status(), 200, await result.text());
+  const saved = await result.json();
+  await page.getByText('Hook rendered and saved', { exact: true }).waitFor();
+  await page.reload();
+  await openHook();
+  await editor.waitFor();
+  assert.equal(await editor.inputValue(), edited);
+  const invalid = await submit(edited + '\nraise RuntimeError("intentional test failure")\n');
+  assert.equal(invalid.status(), 422);
+  assert.match(await invalid.text(), /intentional test failure/);
+  await page.getByRole('button', { name: 'Table scan', exact: true }).click();
+  await openHook();
+  assert.match(await editor.inputValue(), /intentional test failure/);
+  assert.equal(await page.locator('video').getAttribute('src'), saved.videoSource);
+  const wrongLength = await submit(edited.replace('self.wait_until_time(5)', 'self.wait_until_time(4)'));
+  assert.equal(wrongLength.status(), 422, await wrongLength.text());
+  assert.match(await wrongLength.text(), /5 seconds/);
+
+  const preview = join(mediaDirectory, 'preview.mp4');
+  await writeFile(preview, Buffer.from(await (await fetch(url + saved.videoSource)).arrayBuffer()));
+  await page.getByRole('button', { name: 'Export MP4' }).click();
+  const download = page.getByRole('link', { name: 'Download MP4' });
+  await download.waitFor({ timeout: 120_000 });
+  const rendered = join(mediaDirectory, (await download.getAttribute('href')).slice(1));
+  const clean = join(mediaDirectory, 'database-index-clean-preview.mp4');
+  const ffmpeg = await localFFmpeg();
+  const sample = async (file, seconds) => (await run(ffmpeg, [
+    '-v', 'error', '-ss', String(seconds), '-i', file, '-frames:v', '1',
+    '-vf', 'crop=1080:960:0:0,scale=54:48,format=rgb24', '-f', 'rawvideo', 'pipe:1',
+  ], { encoding: 'buffer' })).stdout;
+  const difference = (actual, expected) => {
+    assert.equal(actual.length, 54 * 48 * 3);
+    assert.equal(expected.length, actual.length);
+    return actual.reduce((sum, pixel, index) => sum + Math.abs(pixel - expected[index]), 0) / actual.length;
+  };
+  for (const seconds of [0, 2, 4.96, 5, 7]) {
+    const [shown, exported, baseline] = await Promise.all([sample(preview, seconds), sample(rendered, seconds), sample(clean, seconds)]);
+    assert(difference(shown, exported) < 2, `Preview and export differ at ${seconds}s`);
+    if (seconds < 5) assert(difference(shown, baseline) > 30, `The Hook did not change at ${seconds}s`);
+    else assert(difference(shown, baseline) < 2, `The original picture shifted at ${seconds}s`);
+  }
+  const audioHash = async (file) => (await run(ffmpeg, [
+    '-v', 'error', '-i', file, '-map', '0:a:0', '-c', 'copy', '-f', 'hash', 'pipe:1',
+  ])).stdout;
+  assert.equal(await audioHash(preview), await audioHash(clean));
+  assert.equal(await audioHash(rendered), await audioHash(clean));
+  await page.getByRole('button', { name: 'Restore original Hook' }).click();
+  await page.getByText('Original Hook restored', { exact: true }).waitFor();
+  assert.equal(await page.locator('video').getAttribute('src'), '/media/video');
+});
 
 test('framing agrees at saved and interpolated frames after trimming', { skip: !chrome }, async (t) => {
   const mediaDirectory = await mkdtemp(join(tmpdir(), 'video-framing-'));

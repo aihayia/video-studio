@@ -1,7 +1,7 @@
 # PH05-T08 — Edit and render the native Hook scene
 
 - **Phase** [PH05 — Production CLI and local editor](../README.md)
-- **Approval** Awaiting confirmation of the Hook-first scope and fixed scene duration.
+- **Approval** Confirmed in chat for the Hook-first scope and fixed five-second duration.
 
 Manim renders the Database Index pilot as a single 90-second scene today. Make the five-second Hook independently editable so the editor can render and replace its picture without rerendering the other five sections.
 
@@ -31,10 +31,11 @@ Check that the result has the original Hook frame count, frame rate, and dimensi
 
 | Path | Change | Purpose |
 |---|---|---|
-| `fixtures/database-index/native.py` | Modify | Expose the Hook as an independent Manim scene |
-| `editor/index.html`, `editor/editor.js`, `editor/editor.css` | Modify | Source editing, render action, and status |
+| `fixtures/database-index/hook.py`, `fixtures/database-index/native.py` | New, modify | Share the independent Hook scene with the full pilot |
+| `editor/main.jsx`, `editor/panels.jsx`, `editor/playback.js`, `editor/editor.css` | Modify | Source editing, render action, status, and replacement preview |
 | `scripts/editor-project.mjs`, `scripts/preview-editor.mjs` | Modify | Store source and artifact references and serve the selected revision |
-| `scripts/editor-export.mjs` | Modify | Use the same selected picture as preview |
+| `scripts/editor-hook.mjs`, `scripts/hook-worker.py`, `scripts/hook-worker.Dockerfile`, `scripts/hook-worker.Dockerfile.dockerignore` | New | Stage the source in an isolated worker, validate the output, and replace the Hook frames |
+| `scripts/editor-export.mjs`, `scripts/render_pilot_captions.py` | Modify | Use the same selected picture for browser and CLI exports |
 | `tests/editor-preview.test.mjs` | Modify | Exercise the render and replacement workflow |
 
 ## 5. Boundary cases
@@ -54,4 +55,7 @@ Check that the result has the original Hook frame count, frame rate, and dimensi
 
 ## 7. Execution results
 
-Implementation and behavior verification are pending.
+- The Docker worker renders the 150-frame Hook through the existing Manim adapter. The server composes it with the remaining picture and copies the original narration stream. Preview and export read the same revision-specific media.
+- Rendering the extracted Hook locally with the original Windows fonts produced a five-second clip with SSIM 0.9991 against the original pilot's opening.
+- The revision test covers stale completion, render failure, origin validation, restoration, and trim preservation. The real Chromium and Docker test covers a visible edit, Python errors, wrong duration, reopening, export frame comparison, and identical narration packets.
+- To repeat the real browser test, build the worker, set `VIDEO_STUDIO_CHROME` to Chrome's executable and `VIDEO_STUDIO_TEST_HOOK_WORKER=1`, then run `npm run test:editor`.

@@ -1,0 +1,13 @@
+**
+!configs/
+!configs/engine_registry.toml
+!configs/render_profiles/
+!configs/render_profiles/defaults.toml
+!configs/themes/
+!configs/themes/default.json
+!src/
+!src/engines/
+!src/engines/**
+!scripts/
+!scripts/hook-worker.py
+**/__pycache__
