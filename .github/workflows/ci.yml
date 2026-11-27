@@ -189,7 +189,7 @@ jobs:
       - name: Lint GitHub Actions
         run: |
           docker run --rm --network none -v "$PWD:/repo:ro" -w /repo \
-            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 .github/workflows/ci.yml
+            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 
   required:
     name: CI required
