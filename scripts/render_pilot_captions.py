@@ -1,24 +1,111 @@
 """Composite the Chromium caption layer over the local Database Index animatic."""
 
 import argparse
+from dataclasses import dataclass
+from fractions import Fraction
+from hashlib import sha256
+from html import escape
 import json
-import math
 from pathlib import Path
 import re
 from shutil import copyfile
 import subprocess
 from tempfile import TemporaryDirectory
+import tomllib
+from uuid import uuid4
 import wave
 
 import numpy as np
 
-from scripts.render_database_index import DURATION, OUTPUT, ROOT
+from scripts.render_database_index import DRAFT_PROFILE, DURATION, OUTPUT, PRODUCTION_PROFILE, ROOT, pilot_filename
 
 
 FIXTURE = ROOT / 'fixtures/database-index'
 STORYBOARD = ROOT / 'docs/planning/tasks/ph02/storyboard/plan.md'
-FPS = 15
+CAPTION_BAND_TOP = 550
 WINDOWS_WORD_CLOCK = 16000
+SAVED_PROJECT = ROOT / '.local-render/editor/database-index/editor_project.json'
+
+
+class ExportInputError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class SavedExport:
+    revision: str
+    cues: list[dict]
+    ranges: list[tuple[int, int]]
+    frame_count: int
+
+
+def load_saved_project(path, fps, expected_revision=None):
+    try:
+        source = path.read_bytes()
+        project = json.loads(source)
+    except (OSError, ValueError) as error:
+        raise ExportInputError(f'{path.name} is unreadable or contains invalid JSON') from error
+    revision = sha256(source).hexdigest()
+    if expected_revision is not None and revision != expected_revision:
+        raise ExportInputError('Saved project revision differs from the requested revision')
+    if not isinstance(project, dict) or (project.get('schemaVersion'), project.get('projectId'), project.get('profileId')) != (
+        1, 'database-index', PRODUCTION_PROFILE
+    ):
+        raise ExportInputError('The saved editor project format is unsupported')
+    if not isinstance(project.get('scenes'), list) or not project['scenes']:
+        raise ExportInputError('The saved editor project has no valid scene list')
+    if not isinstance(project.get('subtitles'), list):
+        raise ExportInputError('The saved editor project has no valid subtitle list')
+    frame = 0
+    ranges = []
+    for index, scene in enumerate(project['scenes'], 1):
+        label = f'Scene {index}'
+        if not isinstance(scene, dict):
+            raise ExportInputError(f'{label} has invalid scene data')
+        if isinstance(scene.get('name'), str):
+            label += f" ({scene['name']})"
+        start, end = scene.get('startFrame'), scene.get('endFrame')
+        if type(start) is not int or type(end) is not int or start != frame or end <= start:
+            raise ExportInputError(f'{label} has an invalid source range')
+        first, last = scene.get('inFrame', start), scene.get('outFrame', end)
+        if type(first) is not int or type(last) is not int or not start <= first < last <= end:
+            raise ExportInputError(f'{label} has an invalid trim range')
+        if ranges and ranges[-1][1] == first:
+            ranges[-1] = (ranges[-1][0], last)
+        else:
+            ranges.append((first, last))
+        frame = end
+    if frame != DURATION * fps:
+        raise ExportInputError(f'{label} ends at frame {frame}. Expected the clean pilot to end at frame {DURATION * fps}')
+
+    subtitles = []
+    ids = set()
+    previous_end = 0
+    for index, subtitle in enumerate(project['subtitles'], 1):
+        label = f'Subtitle {index}'
+        if not isinstance(subtitle, dict):
+            raise ExportInputError(f'{label} has invalid cue data')
+        start, end, text, cue_id = (subtitle.get(key) for key in ('startMs', 'endMs', 'text', 'id'))
+        if type(start) is not int or type(end) is not int or not previous_end <= start < end <= DURATION * 1000:
+            raise ExportInputError(f'{label} has invalid or overlapping times')
+        if not isinstance(text, str) or not text.strip() or len(text) > 1000:
+            raise ExportInputError(f'{label} has invalid text')
+        if not isinstance(cue_id, str) or not cue_id or cue_id in ids:
+            raise ExportInputError(f'{label} has a missing or duplicate cue ID')
+        ids.add(cue_id)
+        subtitles.append((Fraction(start, 1000), Fraction(end, 1000), text))
+        previous_end = end
+    cues = []
+    output_frame = 0
+    for first, last in ranges:
+        source_start, source_end = Fraction(first, fps), Fraction(last, fps)
+        offset = Fraction(output_frame - first, fps)
+        for start, end, text in subtitles:
+            retained_start, retained_end = max(start, source_start), min(end, source_end)
+            if retained_start < retained_end:
+                cues.append(dict(start=float(retained_start + offset), end=float(retained_end + offset), text=text))
+        output_frame += last - first
+    return SavedExport(revision, cues, ranges, output_frame)
 
 
 def pcm(path):
@@ -69,43 +156,200 @@ def timestamp(seconds):
     return f'00:{minutes:02}:{whole:02}.{remainder:03}'
 
 
+def vtt_text(cues):
+    blocks = []
+    for cue in cues:
+        content = '\n'.join(escape(line, quote=False) if line.strip() else '\u00a0'
+                            for line in cue['text'].splitlines())
+        blocks.append(f"{timestamp(cue['start'])} --> {timestamp(cue['end'])}\n{content}")
+    return 'WEBVTT\n\n' + '\n\n'.join(blocks) + '\n'
+
+
+def verify_saved_export(path, profile, ffprobe, frame_count):
+    probe = subprocess.check_output([ffprobe, '-v', 'error', '-show_streams', '-of', 'json', str(path)])
+    video, audio = json.loads(probe)['streams']
+    if (video['codec_type'], audio['codec_type'], video['width'], video['height'],
+        Fraction(video['avg_frame_rate']), int(video['nb_frames'])) != (
+        'video', 'audio', profile['width'], profile['height'], profile['fps'], frame_count
+    ):
+        raise ValueError('Export does not match the saved portrait profile')
+    duration = Fraction(frame_count, profile['fps'])
+    if any(Fraction(stream['start_time']) != 0 or abs(Fraction(stream['duration']) - duration) > Fraction(1, 1000)
+           for stream in (video, audio)):
+        raise ValueError('Both exported streams must span the edited project')
+
+
+def verify_clean_video(path, profile, ffprobe):
+    try:
+        if not path.is_file():
+            raise ExportInputError(f'{path.name} is missing')
+        if not path.stat().st_size:
+            raise ExportInputError(f'{path.name} is empty')
+        probe = subprocess.run([ffprobe, '-v', 'error', '-show_streams', '-of', 'json', str(path)],
+                               check=True, capture_output=True, timeout=30)
+        streams = json.loads(probe.stdout)['streams']
+    except ExportInputError:
+        raise
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        raise ExportInputError(f'{path.name} is unreadable as a video') from error
+
+    video = next((stream for stream in streams if stream['codec_type'] == 'video'), None)
+    audio = next((stream for stream in streams if stream['codec_type'] == 'audio'), None)
+    if video is None:
+        raise ExportInputError(f'{path.name} is missing its picture stream')
+    if audio is None:
+        raise ExportInputError(f'{path.name} is missing its narration stream')
+    try:
+        matches_profile = (
+            (video['width'], video['height'], Fraction(video['avg_frame_rate'])) ==
+            (profile['width'], profile['height'], profile['fps'])
+        )
+    except (KeyError, ValueError, ZeroDivisionError):
+        matches_profile = False
+    if not matches_profile:
+        raise ExportInputError(f"{path.name} picture must be {profile['width']}x{profile['height']} at {profile['fps']} fps")
+    for stream in (video, audio):
+        try:
+            correct_timing = Fraction(stream['start_time']) == 0 and Fraction(stream['duration']) == DURATION
+            if stream is video:
+                correct_timing = correct_timing and int(stream['nb_frames']) == DURATION * profile['fps']
+        except (KeyError, ValueError, ZeroDivisionError):
+            correct_timing = False
+        if not correct_timing:
+            label = 'picture' if stream is video else 'narration'
+            raise ExportInputError(f'{path.name} {label} must span 0-{DURATION} seconds at the pilot timing')
+
+
+def trim_filters(ranges, fps):
+    filters = []
+    parts = []
+    for index, (first, last) in enumerate(ranges):
+        filters.append(f'[0:v]trim=start_frame={first}:end_frame={last},setpts=PTS-STARTPTS[v{index}]')
+        filters.append(
+            f'[0:a]atrim=start={first / fps:.9f}:end={last / fps:.9f},asetpts=PTS-STARTPTS[a{index}]'
+        )
+        parts.append(f'[v{index}][a{index}]')
+    filters.append(f'{"".join(parts)}concat=n={len(parts)}:v=1:a=1[joined][audio]')
+    filters.append(f'[joined]setpts=N/({fps}*TB)[cut]')
+    return ';'.join(filters)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--chrome', required=True)
     parser.add_argument('--ffmpeg', default='ffmpeg')
+    parser.add_argument('--ffprobe', default='ffprobe')
+    parser.add_argument('--profile', choices=(DRAFT_PROFILE, PRODUCTION_PROFILE))
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--synthetic', action='store_true', help='Use the fitted synthetic take')
+    source.add_argument('--saved-project', type=Path, nargs='?', const=SAVED_PROJECT,
+                        help='Export a saved editor project, defaulting to the local pilot')
+    parser.add_argument('--expect-revision', help='Require this exact saved project hash')
+    parser.add_argument('--clean-video', type=Path, help='Override the clean pilot input for a saved project')
+    parser.add_argument('--json-result', action='store_true', help='Print a machine-readable export result')
     options = parser.parse_args()
-    cues = load_cues()
+    if options.expect_revision and not options.saved_project:
+        parser.error('--expect-revision requires --saved-project')
+    if options.clean_video and not options.saved_project:
+        parser.error('--clean-video requires --saved-project')
+    if options.saved_project and options.profile not in (None, PRODUCTION_PROFILE):
+        parser.error('The saved pilot uses the production portrait profile')
+    profiles = tomllib.loads((ROOT / 'configs/render_profiles/defaults.toml').read_text(encoding='utf-8'))
+    profile_name = PRODUCTION_PROFILE if options.saved_project else options.profile or DRAFT_PROFILE
+    profile = profiles[profile_name]
+    fps = profile['fps']
+    scale = profile['width'] // 360
+    if profile['width'] != 360 * scale or profile['height'] != 640 * scale:
+        raise ValueError('The caption compositor requires an integer scale of the draft portrait canvas')
+    clean_video = (options.clean_video or (OUTPUT / 'database-index-clean-preview.mp4')).resolve()
+    saved = None
+    if options.saved_project:
+        try:
+            saved = load_saved_project(options.saved_project, fps, options.expect_revision)
+            verify_clean_video(clean_video, profile, options.ffprobe)
+        except ExportInputError as error:
+            if options.json_result:
+                print(json.dumps({'inputError': str(error)}))
+                parser.exit(2)
+            parser.exit(2, f'{error}\n')
+    cues = saved.cues if saved else load_cues()
+    frame_count = saved.frame_count if saved else DURATION * fps
+    trimmed = saved and frame_count != DURATION * fps
+    output_directory = clean_video.parent if saved else OUTPUT
+    if options.synthetic:
+        fitted = json.loads((OUTPUT / 'synthetic-cues-synced.json').read_text(encoding='utf-8'))
+        if [{key: cue[key] for key in ('text', 'start', 'end')} for cue in fitted] != cues:
+            raise ValueError('The fitted take does not match the reviewed caption and animation cues')
+        narration = OUTPUT / 'narration-synthetic-synced.wav'
+        with wave.open(str(narration)) as audio:
+            if (audio.getnchannels(), audio.getframerate(), audio.getnframes()) != (1, 48000, DURATION * 48000):
+                raise ValueError('The fitted narration must be 90 seconds of 48 kHz mono audio')
     theme = json.loads((ROOT / 'configs/themes/default.json').read_text(encoding='utf-8'))
-    with TemporaryDirectory(prefix='captions-', dir=OUTPUT) as directory:
+    with TemporaryDirectory(prefix='captions-', dir=output_directory) as directory:
         staging = Path(directory)
         manifest = staging / 'browser.json'
         manifest.write_text(json.dumps(dict(chrome=options.chrome, page=str(FIXTURE / 'captions.html'),
-                                            images=str(staging), theme=theme, cues=cues)), encoding='utf-8')
+                                            images=str(staging), theme=theme, cues=cues,
+                                            scale=scale, bandTop=CAPTION_BAND_TOP)), encoding='utf-8')
         subprocess.run(['node', str(ROOT / 'scripts/capture-pilot-captions.mjs'), str(manifest)],
                        check=True, cwd=ROOT)
-        overlays = [staging / 'blank.png'] * (DURATION * FPS)
+        overlays = [staging / 'blank.png'] * frame_count
         for index, cue in enumerate(cues):
-            start_frame = math.ceil(cue['start'] * FPS)
-            end_frame = math.ceil(cue['end'] * FPS)
+            start_frame = min(frame_count, int(np.ceil(cue['start'] * fps - 1e-7)))
+            end_frame = min(frame_count, int(np.ceil(cue['end'] * fps - 1e-7)))
             overlays[start_frame:end_frame] = [staging / f'{index}.png'] * (end_frame - start_frame)
         for index, overlay in enumerate(overlays):
             copyfile(overlay, staging / f'frame-{index:04}.png')
 
-        export = staging / 'database-index-captioned.mp4'
-        vtt = staging / 'database-index.vtt'
-        subtitles = '\n\n'.join(f"{timestamp(cue['start'])} --> {timestamp(cue['end'])}\n{cue['text']}" for cue in cues)
-        vtt.write_text(f'WEBVTT\n\n{subtitles}\n', encoding='utf-8')
-        subprocess.run(
-            [options.ffmpeg, '-v', 'error', '-i', str(OUTPUT / 'database-index-animatic.mp4'),
-             '-framerate', str(FPS), '-i', str(staging / 'frame-%04d.png'),
-             '-filter_complex', '[0:v][1:v]overlay', '-map', '0:a:0',
-             '-c:v', 'libx264', '-crf', '15', '-pix_fmt', 'yuv420p', '-c:a', 'copy',
-             '-movflags', '+faststart', str(export)],
-            check=True,
-        )
-        export.replace(OUTPUT / export.name)
-        vtt.replace(OUTPUT / vtt.name)
-        print(f'Exported {len(cues)} captions over {DURATION * FPS} frames.')
+        bundle = staging
+        if saved:
+            bundle = staging / 'export'
+            bundle.mkdir()
+            export = bundle / 'database-index.mp4'
+            vtt = bundle / 'database-index.vtt'
+            input_video = clean_video
+        else:
+            kind = 'synthetic' if options.synthetic else 'captioned'
+            export = bundle / pilot_filename(kind, profile_name)
+            vtt = bundle / ('database-index-synthetic.vtt' if options.synthetic else 'database-index.vtt')
+            input_video = OUTPUT / pilot_filename('animatic', profile_name)
+        vtt.write_text(vtt_text(cues), encoding='utf-8')
+        command = [options.ffmpeg, '-v', 'error', '-i', str(input_video),
+                   '-framerate', str(fps), '-i', str(staging / 'frame-%04d.png')]
+        if options.synthetic:
+            command.extend(['-i', str(narration)])
+        video_filter = '[0:v]'
+        if trimmed:
+            video_filter = trim_filters(saved.ranges, fps) + ';[cut]'
+        command.extend(['-filter_complex', f'{video_filter}[1:v]overlay=y={CAPTION_BAND_TOP * scale}[captioned]',
+                        '-map', '[captioned]', '-c:v', 'libx264', '-crf', '15', '-pix_fmt', 'yuv420p'])
+        if options.synthetic:
+            command.extend(['-map', '2:a:0', '-c:a', 'aac', '-b:a', '96k'])
+        elif trimmed:
+            command.extend(['-map', '[audio]', '-c:a', 'aac', '-b:a', '96k'])
+        else:
+            command.extend(['-map', '0:a:0', '-c:a', 'copy'])
+        command.extend(['-movie_timescale', '48000', '-movflags', '+faststart', str(export)])
+        subprocess.run(command, check=True)
+        if saved:
+            verify_saved_export(export, profile, options.ffprobe, frame_count)
+            (bundle / 'export.json').write_text(
+                json.dumps(dict(revision=saved.revision, profile=profile_name, cueCount=len(cues)), indent=2) + '\n',
+                encoding='utf-8',
+            )
+            folder = output_directory / 'exports' / f'{saved.revision[:12]}-{uuid4().hex[:8]}'
+            folder.parent.mkdir(exist_ok=True)
+            bundle.rename(folder)
+        else:
+            folder = OUTPUT
+            export.replace(folder / export.name)
+            vtt.replace(folder / vtt.name)
+        if options.json_result:
+            print(json.dumps(dict(revision=saved.revision if saved else None, bundle=folder.name)))
+        else:
+            if saved:
+                print(f'Saved revision {saved.revision}')
+            print(f'Exported {len(cues)} captions over {frame_count} frames: {folder / export.name}')
 
 
 if __name__ == '__main__':

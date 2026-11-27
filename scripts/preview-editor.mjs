@@ -1,0 +1,215 @@
+import { createReadStream } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+
+import { createProjectStore, ProjectError } from './editor-project.mjs';
+import { exportRevision } from './editor-export.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const editorBuild = join(root, 'editor/dist');
+const videoName = 'database-index-clean-preview.mp4';
+const captionName = 'database-index-synthetic.vtt';
+const storyboard = join(root, 'docs/planning/tasks/ph02/storyboard/plan.md');
+const profiles = join(root, 'configs/render_profiles/defaults.toml');
+
+async function fileInfo(path) {
+  const info = await stat(path).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  return info?.isFile() ? info : null;
+}
+
+function seconds(value) {
+  const [hours, minutes, remainder] = value.split(':').map(Number);
+  return hours * 3600 + minutes * 60 + remainder;
+}
+
+async function pilot(mediaDirectory, store) {
+  const [script, profileConfig, video, captions] = await Promise.all([
+    readFile(storyboard, 'utf8'),
+    readFile(profiles, 'utf8'),
+    fileInfo(join(mediaDirectory, videoName)),
+    readFile(join(mediaDirectory, captionName), 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return '';
+    }),
+  ]);
+  const sourceScenes = Array.from(script.matchAll(/^\| 0[1-6] · (.*?) \| (\d+)–(\d+) s \|/gm),
+    ([, name, start, end]) => ({ name, start: Number(start), end: Number(end) }));
+  const sourceSubtitles = Array.from(captions.matchAll(/^(\d\d:\d\d:\d\d\.\d{3}) --> (\d\d:\d\d:\d\d\.\d{3})\r?\n([^\r\n]+)/gm),
+    ([, start, end, text], index) => ({
+      id: `cue-${index + 1}`, startMs: Math.round(seconds(start) * 1000),
+      endMs: Math.round(seconds(end) * 1000), text,
+    }));
+  const profile = profileConfig.match(/^\[production_portrait\]\s+width = (\d+)\s+height = (\d+)\s+fps = (\d+)/m);
+  if (!profile || sourceScenes.length !== 6) throw new Error('Pilot timing data is unavailable');
+  const [width, height, fps] = profile.slice(1).map(Number);
+  const seed = {
+    schemaVersion: 1, projectId: 'database-index', profileId: 'production_portrait',
+    scenes: sourceScenes.map(({ name, start, end }) => ({ name, startFrame: start * fps, endFrame: end * fps })),
+    subtitles: sourceSubtitles,
+  };
+  const saved = await store.load(video?.size && sourceSubtitles.length ? seed : null);
+  const project = saved?.project ?? seed;
+  let frameCount = 0;
+  const scenes = project.scenes.map(({ name, startFrame, endFrame, inFrame = startFrame, outFrame = endFrame }) => {
+    const timelineStart = frameCount;
+    frameCount += outFrame - inFrame;
+    return { name, start: timelineStart / fps, end: frameCount / fps, timelineStart,
+      timelineEnd: frameCount, startFrame, endFrame, inFrame, outFrame };
+  });
+  return {
+    available: Boolean(video?.size && saved), missingVideo: !video?.size, width, height, fps,
+    frameCount, duration: frameCount / fps, sourceDuration: project.scenes.at(-1).endFrame / fps,
+    scenes, subtitles: project.subtitles, revision: saved?.revision ?? null,
+  };
+}
+
+function byteRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header);
+  if (!match || (!match[1] && !match[2])) return null;
+  const suffix = !match[1];
+  const start = suffix ? Math.max(0, size - Number(match[2])) : Number(match[1]);
+  const end = !suffix && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+  return Number.isSafeInteger(start) && start <= end ? { start, end } : null;
+}
+
+async function readJson(request) {
+  if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw new ProjectError(415, 'This operation requires JSON');
+  }
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request) {
+    length += chunk.length;
+    if (length <= 128 * 1024) chunks.push(chunk);
+  }
+  if (length > 128 * 1024) throw new ProjectError(413, 'Request is too large');
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new ProjectError(400, 'Request is invalid JSON');
+  }
+}
+
+function json(response, status, value, head = false) {
+  response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+    .end(head ? undefined : JSON.stringify(value));
+}
+
+export function createPreviewServer({
+  mediaDirectory = join(root, '.local-render/database-index'),
+  projectDirectory = join(root, '.local-render/editor/database-index'),
+} = {}) {
+  const store = createProjectStore(projectDirectory);
+  let exporting = false;
+  const routes = new Map([
+    ['/', [join(editorBuild, 'index.html'), 'text/html; charset=utf-8']],
+    ['/media/video', [join(mediaDirectory, videoName), 'video/mp4']],
+  ]);
+  return createServer(async (request, response) => {
+    try {
+      const path = new URL(request.url, 'http://127.0.0.1').pathname;
+      if (path === '/pilot/export' && request.method === 'POST') {
+        const data = await readJson(request);
+        const snapshot = await store.load();
+        if (!snapshot) throw new ProjectError(404, 'Open the pilot before exporting');
+        if (data?.revision !== snapshot.revision) {
+          throw new ProjectError(409, 'The saved revision changed. Reload the project before exporting.');
+        }
+        const cleanVideo = join(mediaDirectory, videoName);
+        if (!(await fileInfo(cleanVideo).catch(() => {
+          throw new ProjectError(422, `${videoName} is unreadable`);
+        }))) throw new ProjectError(404, `${videoName} is missing`);
+        if (exporting) throw new ProjectError(409, 'An export is already running.');
+        exporting = true;
+        try {
+          const result = await exportRevision({ root, projectDirectory, cleanVideo, snapshot });
+          const url = `/exports/${result.bundle}`;
+          json(response, 201, { revision: result.revision, video: `${url}/database-index.mp4`,
+            captions: `${url}/database-index.vtt` });
+        } finally {
+          exporting = false;
+        }
+        return;
+      }
+      if (path === '/pilot/trim' && request.method === 'PUT') {
+        const data = await readJson(request);
+        const view = await pilot(mediaDirectory, store);
+        if (!view.available) throw new ProjectError(404, 'Pilot assets are unavailable');
+        const saved = await store.trim(data ?? {});
+        json(response, 200, { revision: saved.revision });
+        return;
+      }
+      if (path === '/pilot/subtitles' && request.method === 'PUT') {
+        const data = await readJson(request);
+        const view = await pilot(mediaDirectory, store);
+        if (!view.available) throw new ProjectError(404, 'Pilot assets are unavailable');
+        const saved = await store.save(data?.expectedRevision, data?.subtitles, Math.round(view.sourceDuration * 1000));
+        json(response, 200, { revision: saved.revision, subtitles: saved.project.subtitles });
+        return;
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        response.writeHead(405, { Allow: 'GET, HEAD' }).end();
+        return;
+      }
+      if (path === '/pilot') {
+        json(response, 200, await pilot(mediaDirectory, store), request.method === 'HEAD');
+        return;
+      }
+      const download = /^\/exports\/([a-f0-9]{12}-[a-f0-9]{8})\/(database-index\.(mp4|vtt))$/.exec(path);
+      const asset = /^\/assets\/(index-[a-zA-Z0-9_-]+\.(js|css))$/.exec(path);
+      const route = download ? [
+        join(mediaDirectory, 'exports', download[1], download[2]),
+        download[3] === 'mp4' ? 'video/mp4' : 'text/vtt; charset=utf-8',
+      ] : asset ? [
+        join(editorBuild, 'assets', asset[1]),
+        asset[2] === 'js' ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8',
+      ] : routes.get(path);
+      const info = route && await fileInfo(route[0]);
+      if (!info) {
+        if (path === '/') {
+          response.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
+            .end('Editor build missing. Run npm ci and npm run build from the repository root.');
+          return;
+        }
+        response.writeHead(404).end('File unavailable');
+        return;
+      }
+      const headers = { 'Content-Type': route[1], 'Content-Length': info.size };
+      let range;
+      if (download) headers['Content-Disposition'] = `attachment; filename="${download[2]}"`;
+      if (route[1] === 'video/mp4') {
+        headers['Accept-Ranges'] = 'bytes';
+        if (request.headers.range) {
+          range = byteRange(request.headers.range, info.size);
+          if (!range) {
+            response.writeHead(416, { 'Content-Range': `bytes */${info.size}` }).end();
+            return;
+          }
+          headers['Content-Range'] = `bytes ${range.start}-${range.end}/${info.size}`;
+          headers['Content-Length'] = range.end - range.start + 1;
+        }
+      }
+      response.writeHead(range ? 206 : 200, headers);
+      if (request.method === 'HEAD') response.end();
+      else await pipeline(createReadStream(route[0], range), response);
+    } catch (error) {
+      if (!response.headersSent && !response.destroyed) {
+        json(response, error instanceof ProjectError ? error.status : 500,
+          { error: error instanceof ProjectError ? error.message : 'Preview unavailable' });
+      }
+      else if (!response.destroyed) response.destroy(error);
+    }
+  });
+}
+
+if (import.meta.main) {
+  const port = Number(process.env.PORT || 4173);
+  createPreviewServer().listen(port, '127.0.0.1', () => {
+    process.stdout.write(`Video Studio preview: http://127.0.0.1:${port}\n`);
+  });
+}

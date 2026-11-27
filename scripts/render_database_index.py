@@ -16,12 +16,20 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / '.local-render/database-index'
 SOURCE = ROOT / 'fixtures/database-index/native.py'
 DURATION = 90
+DRAFT_PROFILE = 'draft_portrait'
+PRODUCTION_PROFILE = 'production_portrait'
+
+
+def pilot_filename(kind, profile):
+    suffix = '-1080p-review' if profile == PRODUCTION_PROFILE else ''
+    return f'database-index-{kind}{suffix}.mp4'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ffmpeg', default='ffmpeg')
     parser.add_argument('--ffprobe', default='ffprobe')
+    parser.add_argument('--profile', choices=(DRAFT_PROFILE, PRODUCTION_PROFILE), default=DRAFT_PROFILE)
     options = parser.parse_args()
 
     narration = OUTPUT / 'narration-scratch.wav'
@@ -32,13 +40,13 @@ def main():
     adapter = resolve_engine('manim', ffprobe=options.ffprobe)
     with TemporaryDirectory(prefix='animatic-', dir=OUTPUT) as directory:
         staging = Path(directory)
-        result = adapter.render(RenderJob(SOURCE, 'DatabaseIndex', 'draft_portrait', staging))
+        result = adapter.render(RenderJob(SOURCE, 'DatabaseIndex', options.profile, staging))
         if result.artifact is None:
             raise RuntimeError(result.diagnostics)
         if result.artifact.duration != DURATION:
             raise ValueError(f'Expected {DURATION}s picture, got {result.artifact.duration}s')
 
-        preview = staging / 'database-index-animatic.mp4'
+        preview = staging / pilot_filename('animatic', options.profile)
         subprocess.run(
             [options.ffmpeg, '-v', 'error', '-i', str(result.artifact.path), '-i', str(narration),
              '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '96k',

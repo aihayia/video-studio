@@ -2,3 +2,5 @@ OpenMontage/
 hyperframes/
 .local-render/
 __pycache__/
+node_modules/
+editor/dist/
