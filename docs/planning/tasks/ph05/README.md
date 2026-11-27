@@ -15,6 +15,7 @@
 | [PH05-T09 — Validate the saved project before export](export-validation/plan.md) | PH05-T05 | Show actionable input errors in the editor before starting caption capture or video encoding. | Complete for the Database Index pilot |
 | [PH05-T10 — Migrate the local editor to React](react-editor/plan.md) | PH05-T09 | Build the React editor and verify the existing browser workflow through the local server. | Complete |
 | [PH05-T11 — Replace the Hook narration](hook-audio-replacement/plan.md) | PH05-T05, PH05-T08, PH05-T10 | Save and reopen a replacement take, verify matching preview and MP4 audio, and preserve the next scene's start frame. | Complete for the Database Index pilot |
+| [PH05-T12 — Start a project from an existing script](existing-script-intake/plan.md) | PH03-T03 | Preserve supplied narration, review a proposed scene breakdown, and revise one scene independently. | Complete |
 
 ## Run the local editor
 
@@ -40,8 +41,19 @@ Open the **Hook** scene in the timeline. The worker renders without network acce
 
 1. Open the pilot in the [React editor](react-editor/plan.md) to play, scrub, and step through frames. Complete.
 2. Introduce the revision-checked project contract with [subtitle editing](subtitle-editing/plan.md). Complete. Other timeline, layer, audio, and native source edits follow.
-3. [Validate the saved pilot project and media](export-validation/plan.md), then export the revision through the [CLI](saved-export/plan.md) or [editor](browser-export/plan.md). Complete for the Database Index pilot. Selective rendering and the four pre-production inputs are planned.
+3. [Validate the saved pilot project and media](export-validation/plan.md), then export the revision through the [CLI](saved-export/plan.md) or [editor](browser-export/plan.md). Complete for the Database Index pilot. Selective rendering and pre-production for topics, articles, and documents are planned.
 4. [Trim scenes](scene-trimming/plan.md) by saving the first retained source frame and the first excluded source frame. The preview and export close the resulting gaps, and the MP4 and WebVTT use the edited timeline. Complete for the Database Index pilot.
 5. [Animate picture position and scale](picture-keyframes/plan.md) using the existing pilot video as the picture layer. Preview and export evaluate the saved keyframes at source frames, so trims preserve framing on retained footage. Complete for the Database Index pilot.
 6. [Edit and render the native Hook scene](native-source-editing/plan.md) and replace its picture in the saved timeline after a successful render. Preview and export use the same saved replacement, and Restore original Hook selects the original picture. Complete for the Database Index pilot.
 7. [Replace the Hook narration](hook-audio-replacement/plan.md) with a local PCM WAV of up to five seconds. Preview and export use the saved take within the existing scene boundaries. Restore original narration independently of the Hook picture. Complete for the Database Index pilot.
+
+## Start a draft from an existing script
+
+Ask Codex to draft a scene proposal for your UTF-8 narration script using the [scene format](existing-script-intake/plan.md#scene-proposal-format). Run from the repository root and choose a new destination directory under an existing parent.
+
+```powershell
+python -m scripts.script_intake init narration.txt proposal.json draft
+python -m scripts.script_intake review draft
+```
+
+To revise a scene's visual intent, edit its `visual_intent` in `draft/storyboard.json` and rerun `python -m scripts.script_intake validate draft`.
