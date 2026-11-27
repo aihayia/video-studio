@@ -39,6 +39,7 @@ class SavedExport:
     ranges: list[tuple[int, int]]
     frame_count: int
     framing: list[tuple[int, int, list[dict]]]
+    hook: str | None
 
 
 def load_saved_project(path, fps, expected_revision=None):
@@ -58,6 +59,9 @@ def load_saved_project(path, fps, expected_revision=None):
         raise ExportInputError('The saved editor project has no valid scene list')
     if not isinstance(project.get('subtitles'), list):
         raise ExportInputError('The saved editor project has no valid subtitle list')
+    hook = project.get('hook')
+    if 'hook' in project and (not isinstance(hook, str) or not re.fullmatch(r'[a-f0-9]{32}', hook)):
+        raise ExportInputError('The saved editor project has an invalid Hook reference')
     frame = 0
     ranges = []
     framing = []
@@ -117,7 +121,7 @@ def load_saved_project(path, fps, expected_revision=None):
             if retained_start < retained_end:
                 cues.append(dict(start=float(retained_start + offset), end=float(retained_end + offset), text=text))
         output_frame += last - first
-    return SavedExport(revision, cues, ranges, output_frame, framing)
+    return SavedExport(revision, cues, ranges, output_frame, framing, hook)
 
 
 def finite_number(value):
@@ -302,12 +306,15 @@ def main():
                         help='Export a saved editor project, defaulting to the local pilot')
     parser.add_argument('--expect-revision', help='Require this exact saved project hash')
     parser.add_argument('--clean-video', type=Path, help='Override the clean pilot input for a saved project')
+    parser.add_argument('--output-directory', type=Path, help='Write saved-project exports under this directory')
     parser.add_argument('--json-result', action='store_true', help='Print a machine-readable export result')
     options = parser.parse_args()
     if options.expect_revision and not options.saved_project:
         parser.error('--expect-revision requires --saved-project')
     if options.clean_video and not options.saved_project:
         parser.error('--clean-video requires --saved-project')
+    if options.output_directory and not options.saved_project:
+        parser.error('--output-directory requires --saved-project')
     if options.saved_project and options.profile not in (None, PRODUCTION_PROFILE):
         parser.error('The saved pilot uses the production portrait profile')
     profiles = tomllib.loads((ROOT / 'configs/render_profiles/defaults.toml').read_text(encoding='utf-8'))
@@ -322,6 +329,8 @@ def main():
     if options.saved_project:
         try:
             saved = load_saved_project(options.saved_project, fps, options.expect_revision)
+            if saved.hook and not options.clean_video:
+                clean_video = (options.saved_project.parent / 'hooks' / saved.hook / 'video.mp4').resolve()
             verify_clean_video(clean_video, profile, options.ffprobe)
         except ExportInputError as error:
             if options.json_result:
@@ -331,7 +340,7 @@ def main():
     cues = saved.cues if saved else load_cues()
     frame_count = saved.frame_count if saved else DURATION * fps
     trimmed = saved and frame_count != DURATION * fps
-    output_directory = clean_video.parent if saved else OUTPUT
+    output_directory = (options.output_directory or (clean_video.parent if options.clean_video else OUTPUT)) if saved else OUTPUT
     if options.synthetic:
         fitted = json.loads((OUTPUT / 'synthetic-cues-synced.json').read_text(encoding='utf-8'))
         if [{key: cue[key] for key in ('text', 'start', 'end')} for cue in fitted] != cues:

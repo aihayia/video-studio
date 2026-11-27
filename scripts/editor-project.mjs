@@ -3,6 +3,8 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { normalizeKeyframes } from '../editor/framing.mjs';
 
+const hookIdPattern = /^[a-f0-9]{32}$/;
+
 export class ProjectError extends Error {
   constructor(status, message) {
     super(message);
@@ -94,11 +96,24 @@ export function createProjectStore(directory) {
       end = scene.endFrame;
     }
     if (end === 0) throw new ProjectError(422, 'editor_project.json has no scenes');
+    if (typeof project.hook !== 'undefined' && (typeof project.hook !== 'string' || !hookIdPattern.test(project.hook))) {
+      throw new ProjectError(422, 'editor_project.json has an invalid Hook reference');
+    }
     return snapshot(project, source);
   }
 
   return {
     load: (seed) => serialize(() => read(seed)),
+    replaceHook: (expectedRevision, hook) => serialize(async () => {
+      const current = await read();
+      if (!current || expectedRevision !== current.revision) {
+        throw new ProjectError(409, 'The project changed. Reload before rendering or restoring the Hook.');
+      }
+      const { hook: previous, ...project } = current.project;
+      if (hook === previous) return current;
+      if (hook !== undefined) project.hook = hook;
+      return write(project);
+    }),
     framePicture: ({ expectedRevision, sceneIndex, keyframes }) => serialize(async () => {
       const current = await read();
       if (!current) throw new ProjectError(404, 'Open the pilot before editing framing');

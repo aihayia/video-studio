@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Captions, ExportResult, FramingForm, Preview, SubtitleForm, Timeline, TrimForm } from './panels.jsx';
+import { Captions, ExportResult, FramingForm, HookForm, Preview, SubtitleForm, Timeline, TrimForm } from './panels.jsx';
 import { framingAt, normalizeKeyframes } from './framing.mjs';
 import { sceneAt, sourceFrame, usePlayback } from './playback.js';
 import './editor.css';
@@ -53,6 +53,8 @@ function Editor() {
   const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState('');
   const [downloads, setDownloads] = useState(null);
+  const [hook, setHook] = useState(null);
+  const [hookStatus, setHookStatus] = useState('');
   const playback = usePlayback(project, startFrame);
   const ready = playback.ready && !loading;
   const scene = sceneAt(project, playback.frame);
@@ -109,6 +111,19 @@ function Editor() {
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    if (!project?.videoSource) return;
+    const controller = new AbortController();
+    fetch('/pilot/hook', { signal: controller.signal }).then(async (response) => {
+      if (!response.ok) throw new Error('Could not open the Hook source.');
+      const next = await response.json();
+      if (!controller.signal.aborted) setHook(next);
+    }).catch(() => {
+      if (!controller.signal.aborted) setHookStatus('Could not open the Hook source.');
+    });
+    return () => controller.abort();
+  }, [project?.videoSource]);
+
   async function reloadProject() {
     setLoading(true);
     playback.videoProps.ref.current.pause();
@@ -159,6 +174,26 @@ function Editor() {
       setFramingStatus('Framing saved');
     } catch {
       setFramingStatus('Could not save framing. Your draft is still here.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveHook(source) {
+    if (!ready || saving || needsSave || !hook) return;
+    setSaving(true);
+    setHookStatus(source === null ? 'Restoring original Hook…' : 'Rendering Hook…');
+    try {
+      const { ok, data } = await send('/pilot/hook', 'PUT', { expectedRevision: project.revision, source });
+      if (!ok) {
+        setHookStatus(data.error);
+        return;
+      }
+      setStartFrame(data.scenes[0].timelineStart);
+      setProject(data);
+      setHookStatus(source === null ? 'Original Hook restored' : 'Hook rendered and saved');
+    } catch {
+      setHookStatus('Could not save the Hook. Your draft is still here.');
     } finally {
       setSaving(false);
     }
@@ -293,6 +328,8 @@ function Editor() {
             status={framingStatus} disabled={!ready || saving} canSave={canSaveFraming}
             reset={() => setFramingDraft(trimScene.keyframes ? null : undefined)}
             discard={framingDirty ? () => { setFramingDraft(undefined); setFramingStatus(''); } : undefined} />
+          {trimIndex === 0 && <HookForm hook={hook} status={hookStatus} disabled={!ready || saving || needsSave}
+            onChange={(source) => setHook({ ...hook, source })} onSave={saveHook} />}
         </Timeline>
         <Captions subtitles={subtitles} scene={scene} currentCue={currentCue} selected={cueIndex}
           onSelect={selectSubtitle} ready={ready}>

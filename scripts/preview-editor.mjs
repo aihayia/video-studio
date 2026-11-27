@@ -1,12 +1,14 @@
 import { createReadStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 import { createProjectStore, ProjectError } from './editor-project.mjs';
 import { exportRevision } from './editor-export.mjs';
+import { hookVideo, readHookSource, renderHook as defaultRenderHook } from './editor-hook.mjs';
 import { normalizeKeyframes } from '../editor/framing.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -28,7 +30,7 @@ function seconds(value) {
   return hours * 3600 + minutes * 60 + remainder;
 }
 
-async function pilot(mediaDirectory, store) {
+async function pilot(mediaDirectory, projectDirectory, store) {
   const [script, profileConfig, video, captions] = await Promise.all([
     readFile(storyboard, 'utf8'),
     readFile(profiles, 'utf8'),
@@ -55,6 +57,7 @@ async function pilot(mediaDirectory, store) {
   };
   const saved = await store.load(video?.size && sourceSubtitles.length ? seed : null);
   const project = saved?.project ?? seed;
+  const activeVideo = project.hook ? await fileInfo(hookVideo(projectDirectory, project.hook)) : video;
   let frameCount = 0;
   const scenes = project.scenes.map(({ name, startFrame, endFrame, inFrame = startFrame, outFrame = endFrame, keyframes }) => {
     const timelineStart = frameCount;
@@ -64,7 +67,8 @@ async function pilot(mediaDirectory, store) {
       keyframes: normalizeKeyframes(keyframes, { startFrame, endFrame }) };
   });
   return {
-    available: Boolean(video?.size && saved), missingVideo: !video?.size, width, height, fps,
+    available: Boolean(activeVideo?.size && saved), missingVideo: !activeVideo?.size, width, height, fps,
+    videoSource: project.hook ? `/media/hook/${project.hook}.mp4` : '/media/video',
     frameCount, duration: frameCount / fps, sourceDuration: project.scenes.at(-1).endFrame / fps,
     scenes, subtitles: project.subtitles, revision: saved?.revision ?? null,
   };
@@ -105,9 +109,13 @@ function json(response, status, value, head = false) {
 export function createPreviewServer({
   mediaDirectory = join(root, '.local-render/database-index'),
   projectDirectory = join(root, '.local-render/editor/database-index'),
+  renderHook = defaultRenderHook,
 } = {}) {
   const store = createProjectStore(projectDirectory);
   let exporting = false;
+  let rendering = false;
+  const originalVideo = join(mediaDirectory, videoName);
+  const loadPilot = () => pilot(mediaDirectory, projectDirectory, store);
   const routes = new Map([
     ['/', [join(editorBuild, 'index.html'), 'text/html; charset=utf-8']],
     ['/media/video', [join(mediaDirectory, videoName), 'video/mp4']],
@@ -115,6 +123,57 @@ export function createPreviewServer({
   return createServer(async (request, response) => {
     try {
       const path = new URL(request.url, 'http://127.0.0.1').pathname;
+      if (path === '/pilot/hook' && request.method === 'GET') {
+        const snapshot = await store.load();
+        const hook = snapshot?.project.hook;
+        json(response, 200, { source: await readHookSource(root, projectDirectory, hook),
+          replacement: Boolean(hook), revision: snapshot?.revision ?? null });
+        return;
+      }
+      if (path === '/pilot/hook' && request.method === 'PUT') {
+        const { host, origin } = request.headers;
+        if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host ?? '') ||
+            (origin && origin !== `http://${host}`)) {
+          throw new ProjectError(403, 'Open the local editor to render or restore the Hook.');
+        }
+        const { source, expectedRevision } = (await readJson(request)) ?? {};
+        const snapshot = await store.load();
+        if (!snapshot || expectedRevision !== snapshot.revision) {
+          throw new ProjectError(409, 'The project changed. Reload before rendering or restoring the Hook.');
+        }
+        if (source === null) {
+          await store.replaceHook(expectedRevision, undefined);
+          json(response, 200, await loadPilot());
+          return;
+        }
+        if (typeof source !== 'string' || !source.trim() || Buffer.byteLength(source) > 128 * 1024) {
+          throw new ProjectError(400, 'Enter valid Python source for the Hook.');
+        }
+        if (!(await fileInfo(originalVideo))?.size) throw new ProjectError(404, 'The original pilot video is missing.');
+        if (rendering) throw new ProjectError(409, 'A Hook render is already running.');
+        const id = randomUUID().replaceAll('-', '');
+        const output = hookVideo(projectDirectory, id);
+        const directory = dirname(output);
+        rendering = true;
+        let published = false;
+        try {
+          await mkdir(directory, { recursive: true });
+          await renderHook({ root, cleanVideo: originalVideo, source, output });
+          await writeFile(join(directory, 'source.py'), source, 'utf8');
+          await store.replaceHook(expectedRevision, id);
+          published = true;
+          json(response, 200, await loadPilot());
+        } finally {
+          rendering = false;
+          await rm(join(directory, 'hook.mp4'), { force: true });
+          if (!published) {
+            await rm(output, { force: true });
+            await rm(join(directory, 'source.py'), { force: true });
+            await rmdir(directory).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+          }
+        }
+        return;
+      }
       if (path === '/pilot/export' && request.method === 'POST') {
         const data = await readJson(request);
         const snapshot = await store.load();
@@ -122,14 +181,14 @@ export function createPreviewServer({
         if (data?.revision !== snapshot.revision) {
           throw new ProjectError(409, 'The saved revision changed. Reload the project before exporting.');
         }
-        const cleanVideo = join(mediaDirectory, videoName);
+        const cleanVideo = snapshot.project.hook ? hookVideo(projectDirectory, snapshot.project.hook) : originalVideo;
         if (!(await fileInfo(cleanVideo).catch(() => {
           throw new ProjectError(422, `${videoName} is unreadable`);
         }))) throw new ProjectError(404, `${videoName} is missing`);
         if (exporting) throw new ProjectError(409, 'An export is already running.');
         exporting = true;
         try {
-          const result = await exportRevision({ root, projectDirectory, cleanVideo, snapshot });
+          const result = await exportRevision({ root, projectDirectory, cleanVideo, mediaDirectory, snapshot });
           const url = `/exports/${result.bundle}`;
           json(response, 201, { revision: result.revision, video: `${url}/database-index.mp4`,
             captions: `${url}/database-index.vtt` });
@@ -140,7 +199,7 @@ export function createPreviewServer({
       }
       if ((path === '/pilot/trim' || path === '/pilot/framing') && request.method === 'PUT') {
         const data = await readJson(request);
-        const view = await pilot(mediaDirectory, store);
+        const view = await loadPilot();
         if (!view.available) throw new ProjectError(404, 'Pilot assets are unavailable');
         const framing = path === '/pilot/framing';
         const saved = await (framing ? store.framePicture(data ?? {}) : store.trim(data ?? {}));
@@ -150,7 +209,7 @@ export function createPreviewServer({
       }
       if (path === '/pilot/subtitles' && request.method === 'PUT') {
         const data = await readJson(request);
-        const view = await pilot(mediaDirectory, store);
+        const view = await loadPilot();
         if (!view.available) throw new ProjectError(404, 'Pilot assets are unavailable');
         const saved = await store.save(data?.expectedRevision, data?.subtitles, Math.round(view.sourceDuration * 1000));
         json(response, 200, { revision: saved.revision, subtitles: saved.project.subtitles });
@@ -161,18 +220,19 @@ export function createPreviewServer({
         return;
       }
       if (path === '/pilot') {
-        json(response, 200, await pilot(mediaDirectory, store), request.method === 'HEAD');
+        json(response, 200, await loadPilot(), request.method === 'HEAD');
         return;
       }
       const download = /^\/exports\/([a-f0-9]{12}-[a-f0-9]{8})\/(database-index\.(mp4|vtt))$/.exec(path);
       const asset = /^\/assets\/(index-[a-zA-Z0-9_-]+\.(js|css))$/.exec(path);
+      const hook = /^\/media\/hook\/([a-f0-9]{32})\.mp4$/.exec(path);
       const route = download ? [
         join(mediaDirectory, 'exports', download[1], download[2]),
         download[3] === 'mp4' ? 'video/mp4' : 'text/vtt; charset=utf-8',
       ] : asset ? [
         join(editorBuild, 'assets', asset[1]),
         asset[2] === 'js' ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8',
-      ] : routes.get(path);
+      ] : hook ? [hookVideo(projectDirectory, hook[1]), 'video/mp4'] : routes.get(path);
       const info = route && await fileInfo(route[0]);
       if (!info) {
         if (path === '/') {

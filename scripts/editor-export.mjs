@@ -15,15 +15,21 @@ async function findTool(candidates) {
   return null;
 }
 
-async function toolchain(root) {
+export async function findFFmpeg(root) {
   const ffmpegRoot = join(root, '.local-render/ffmpeg');
   const installs = await readdir(ffmpegRoot, { withFileTypes: true }).catch(() => []);
   const bins = installs.filter((entry) => entry.isDirectory()).map(({ name }) => join(ffmpegRoot, name, 'bin'));
-  const [python, chrome, ffmpeg, ffprobe] = await Promise.all([
-    findTool([process.env.VIDEO_STUDIO_PYTHON, join(root, '.local-render/venv/Scripts/python.exe')]),
-    findTool([process.env.VIDEO_STUDIO_CHROME, join(process.env.ProgramFiles ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')]),
+  return Promise.all([
     findTool([process.env.VIDEO_STUDIO_FFMPEG, ...bins.map((bin) => join(bin, 'ffmpeg.exe'))]),
     findTool([process.env.VIDEO_STUDIO_FFPROBE, ...bins.map((bin) => join(bin, 'ffprobe.exe'))]),
+  ]);
+}
+
+async function toolchain(root) {
+  const [python, chrome, [ffmpeg, ffprobe]] = await Promise.all([
+    findTool([process.env.VIDEO_STUDIO_PYTHON, join(root, '.local-render/venv/Scripts/python.exe')]),
+    findTool([process.env.VIDEO_STUDIO_CHROME, join(process.env.ProgramFiles ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')]),
+    findFFmpeg(root),
   ]);
   if (!python || !chrome || !ffmpeg || !ffprobe) {
     throw new ProjectError(503, 'Export requires the local Python, Chrome, FFmpeg, and FFprobe toolchain.');
@@ -31,7 +37,7 @@ async function toolchain(root) {
   return { python, chrome, ffmpeg, ffprobe };
 }
 
-export async function exportRevision({ root, projectDirectory, cleanVideo, snapshot }) {
+export async function exportRevision({ root, projectDirectory, cleanVideo, mediaDirectory, snapshot }) {
   const { python, chrome, ffmpeg, ffprobe } = await toolchain(root);
   const directory = await mkdtemp(join(projectDirectory, 'export-'));
   const savedFile = join(directory, 'editor_project.json');
@@ -39,7 +45,8 @@ export async function exportRevision({ root, projectDirectory, cleanVideo, snaps
     await writeFile(savedFile, snapshot.source, 'utf8');
     const { stdout } = await run(python, [
       '-B', '-m', 'scripts.render_pilot_captions', '--chrome', chrome, '--ffmpeg', ffmpeg, '--ffprobe', ffprobe,
-      '--saved-project', savedFile, '--expect-revision', snapshot.revision, '--clean-video', cleanVideo, '--json-result',
+      '--saved-project', savedFile, '--expect-revision', snapshot.revision, '--clean-video', cleanVideo,
+      '--output-directory', mediaDirectory, '--json-result',
     ], { cwd: root, timeout: 600_000, windowsHide: true });
     const result = JSON.parse(stdout);
     if (result.revision !== snapshot.revision || !bundlePattern.test(result.bundle)) {

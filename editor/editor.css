@@ -116,7 +116,9 @@ h2 { margin: 0; font-size: .88rem; font-weight: 650; }
 .subtitle-actions button { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; color: inherit; background: #263a38; font-size: .77rem; }
 #save-subtitles:not(:disabled), #save-trim:not(:disabled), #save-framing:not(:disabled) { color: #10211b; background: var(--accent); }
 #subtitle-status, #trim-status, #framing-status { color: var(--muted); font-size: .75rem; }
-#trim-form, #framing-form { margin-top: 8px; border: 1px solid var(--border); border-radius: 6px; }
+#trim-form, #framing-form, #hook-form { margin-top: 8px; border: 1px solid var(--border); border-radius: 6px; }
+#hook-form textarea { font-family: Consolas, monospace; }
+#hook-status { color: var(--muted); font-size: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 #framing-form fieldset { min-width: 0; border: 1px solid var(--border); border-radius: 6px; }
 .framing-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 #trim-scene-name { font-size: .85rem; font-weight: 650; }
