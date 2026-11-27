@@ -1,0 +1,5 @@
+manim==0.22.1
+-r requirements-render.txt
+coverage==7.10.7
+pip-audit==2.10.0
+ruff==0.17.6

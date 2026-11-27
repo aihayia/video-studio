@@ -1,0 +1,91 @@
+WEBVTT
+
+00:00:00.109 --> 00:00:04.019
+How does a database find one order among millions?
+
+00:00:05.109 --> 00:00:08.529
+Say we want the total for order forty-two.
+
+00:00:08.529 --> 00:00:10.619
+A sequential scan reads through the table
+
+00:00:10.619 --> 00:00:12.693
+and checks each row.
+
+00:00:12.693 --> 00:00:14.603
+It finds our order here,
+
+00:00:14.603 --> 00:00:17.872
+then keeps going to check for other matches.
+
+00:00:20.109 --> 00:00:22.209
+A B-tree index stores ordered keys
+
+00:00:22.209 --> 00:00:24.619
+separately from these rows.
+
+00:00:24.619 --> 00:00:27.308
+Think of it as a tree of pages.
+
+00:00:27.308 --> 00:00:28.868
+The keys at the top tell us
+
+00:00:28.868 --> 00:00:31.398
+which page to try next.
+
+00:00:31.398 --> 00:00:33.912
+At the leaves, the entries point back
+
+00:00:33.912 --> 00:00:35.862
+to rows in the table.
+
+00:00:40.109 --> 00:00:42.104
+Start at the root.
+
+00:00:42.104 --> 00:00:45.619
+Forty-two is between thirty-seven and sixty-five,
+
+00:00:45.619 --> 00:00:48.249
+so follow the middle branch.
+
+00:00:48.249 --> 00:00:50.478
+In that leaf, find forty-two
+
+00:00:50.478 --> 00:00:53.853
+and follow its row reference back to the table.
+
+00:00:53.853 --> 00:00:56.277
+That's where we read the total.
+
+00:00:56.277 --> 00:00:58.267
+The other branches can stay untouched
+
+00:00:58.267 --> 00:01:00.022
+for this lookup.
+
+00:01:05.109 --> 00:01:07.324
+As a table grows, a full scan
+
+00:01:07.324 --> 00:01:09.749
+has more rows to check.
+
+00:01:09.749 --> 00:01:11.788
+For a single key, a B-tree
+
+00:01:11.788 --> 00:01:15.123
+typically adds levels much more slowly.
+
+00:01:15.123 --> 00:01:17.473
+This sketch shows growth.
+
+00:01:17.473 --> 00:01:19.722
+If a query returns many rows,
+
+00:01:19.722 --> 00:01:23.337
+the database may still choose a sequential scan.
+
+00:01:25.109 --> 00:01:27.234
+Faster lookups can cost storage
+
+00:01:27.234 --> 00:01:29.614
+and extra work on writes.

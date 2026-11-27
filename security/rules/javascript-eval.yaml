@@ -1,0 +1,6 @@
+rules:
+  - id: javascript-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Avoid eval. Parse structured data or select an explicitly supported operation.
+    pattern: eval($CODE)

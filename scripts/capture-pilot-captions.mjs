@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright-core';
 
 const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
-const { chromium } = await import(pathToFileURL(resolve('.local-render/browser/node_modules/playwright-core/index.mjs')));
 const browser = await chromium.launch({ executablePath: config.chrome });
 try {
   const page = await browser.newPage({ viewport: { width: 360, height: 640 }, deviceScaleFactor: config.scale });

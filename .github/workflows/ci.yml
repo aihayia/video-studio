@@ -1,0 +1,210 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['**']
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  frontend:
+    name: React build and browser integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: tests/requirements-render.txt
+      - name: Install render and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
+          python -m pip install -r tests/requirements-render.txt
+          python_path=$(command -v python)
+          ffmpeg_path=$(command -v ffmpeg)
+          ffprobe_path=$(command -v ffprobe)
+          chrome_path=$(command -v google-chrome)
+          {
+            echo "VIDEO_STUDIO_PYTHON=$python_path"
+            echo "VIDEO_STUDIO_FFMPEG=$ffmpeg_path"
+            echo "VIDEO_STUDIO_FFPROBE=$ffprobe_path"
+            echo "VIDEO_STUDIO_CHROME=$chrome_path"
+            echo "VIDEO_STUDIO_TEST_MEDIA=$RUNNER_TEMP/video-studio-editor-fixture"
+          } >> "$GITHUB_ENV"
+          npm ci
+      - run: npm run build
+      - name: Generate browser test media
+        run: node tests/make-editor-fixture.mjs "$VIDEO_STUDIO_TEST_MEDIA"
+      - name: Browser integration with editor server coverage
+        run: |
+          node --experimental-test-coverage --test-coverage-include='scripts/*.mjs' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination="$RUNNER_TEMP/editor.lcov" \
+            --test tests/editor-preview.test.mjs
+      - run: npm audit --audit-level low
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: editor-server-coverage
+          path: ${{ runner.temp }}/editor.lcov
+          retention-days: 7
+
+  python:
+    name: Python and Manim
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            tests/requirements-ci.txt
+            tests/requirements-render.txt
+      - name: Install Python and Manim dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg build-essential python3-dev libcairo2-dev libpango1.0-dev pkg-config
+          python -m venv "$RUNNER_TEMP/python-ci"
+          "$RUNNER_TEMP/python-ci/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/python-ci/bin/python" -m pip install -r tests/requirements-ci.txt
+          echo "$RUNNER_TEMP/python-ci/bin" >> "$GITHUB_PATH"
+      - run: python -m ruff check --select E9,F63,F7,F82 src scripts tests fixtures
+      - run: python -m compileall -q src scripts tests fixtures
+      - name: Run tests with coverage and a real Manim render
+        run: |
+          python -c 'import manim'
+          VIDEO_STUDIO_FFPROBE="$(command -v ffprobe)"
+          export VIDEO_STUDIO_FFPROBE
+          export COVERAGE_FILE="$RUNNER_TEMP/.coverage"
+          python -m coverage run --source=src,scripts -m unittest discover -s tests -v
+          python -m coverage xml -o "$RUNNER_TEMP/python-coverage.xml"
+      - run: python -m pip_audit --local
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: python-coverage
+          path: ${{ runner.temp }}/python-coverage.xml
+          retention-days: 7
+
+  gitleaks:
+    name: Gitleaks and secret gate tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan commit history
+        run: |
+          docker run --rm --network none --volume "${PWD}:/repo:ro" \
+            --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --redact=100 --no-banner --log-opts="--full-history --diff-merges=first-parent HEAD" /repo
+      - name: Test the staged secret gate
+        run: node --test tests/secret-gate.test.mjs
+
+  semgrep:
+    name: Semgrep SAST and rule tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SEMGREP_IMAGE: semgrep/semgrep:1.145.0@sha256:b68f9b68483955b85042dac7b4533757779625a02dcf91e470da4c2df1b430be
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test SAST rules
+        run: |
+          docker run --rm --network none --volume "${PWD}:/src:ro" --workdir /src \
+            "$SEMGREP_IMAGE" semgrep --test --metrics=off --disable-version-check security/rules
+      - name: Scan source code
+        run: |
+          docker run --rm --network none --volume "${PWD}:/src:ro" --workdir /src \
+            --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/src \
+            "$SEMGREP_IMAGE" semgrep scan --config security/rules --error --strict \
+            --metrics=off --disable-version-check editor scripts src fixtures tests
+
+  trivy:
+    name: Trivy dependency and configuration scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Scan repository files
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy"
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/trivy:/reports" \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb fs \
+            --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 --skip-dirs /repo/.git \
+            --format json --output /reports/filesystem.json /repo
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: trivy-filesystem
+          path: ${{ runner.temp }}/trivy/filesystem.json
+          retention-days: 7
+
+  scripts:
+    name: Script and workflow checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Check Node script syntax
+        run: find scripts tests -name '*.mjs' -print0 | xargs -0 -r -n1 node --check
+      - name: Lint GitHub Actions
+        run: |
+          docker run --rm --network none -v "$PWD:/repo:ro" -w /repo \
+            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 .github/workflows/ci.yml
+
+  required:
+    name: CI required
+    if: ${{ always() }}
+    needs: [frontend, python, gitleaks, semgrep, trivy, scripts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every CI job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node -e '
+            for (const [name, { result }] of Object.entries(JSON.parse(process.env.RESULTS))) {
+              console.log(name + ": " + result);
+              if (result !== "success") process.exitCode = 1;
+            }
+          '

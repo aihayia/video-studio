@@ -4,17 +4,19 @@ import { once } from 'node:events';
 import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { chromium } from 'playwright-core';
 
 import { createPreviewServer } from '../scripts/preview-editor.mjs';
 
 const run = promisify(execFile);
+const pilotMediaDirectory = resolve(process.env.VIDEO_STUDIO_TEST_MEDIA ?? '.local-render/database-index');
 
 async function serve(t, options) {
   const projectDirectory = await mkdtemp(join(tmpdir(), 'video-project-'));
-  const server = createPreviewServer({ projectDirectory, ...options }).listen(0, '127.0.0.1');
+  const server = createPreviewServer({ projectDirectory, mediaDirectory: pilotMediaDirectory, ...options })
+    .listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((done) => {
     server.close(done);
@@ -80,7 +82,7 @@ async function localFFmpeg() {
 test('export diagnoses invalid saved inputs before producing a bundle', { skip: !chrome }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'video-preflight-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  await copyFile(resolve('.local-render/database-index/database-index-synthetic.vtt'),
+  await copyFile(join(pilotMediaDirectory, 'database-index-synthetic.vtt'),
     join(directory, 'database-index-synthetic.vtt'));
   const cleanVideo = join(directory, 'database-index-clean-preview.mp4');
   await writeFile(cleanVideo, 'Invalid media');
@@ -114,7 +116,7 @@ test('export diagnoses invalid saved inputs before producing a bundle', { skip: 
   assert.equal(response.status, 422);
   assert.match((await response.json()).error, /database-index-clean-preview\.mp4.*empty/);
   const ffmpeg = await localFFmpeg();
-  const source = resolve('.local-render/database-index/database-index-clean-preview.mp4');
+  const source = join(pilotMediaDirectory, 'database-index-clean-preview.mp4');
   await run(ffmpeg, ['-v', 'error', '-y', '-i', source, '-t', '1', '-an', '-c:v', 'copy', cleanVideo]);
   response = await exportSaved(restored.revision);
   assert.equal(response.status, 422);
@@ -155,7 +157,7 @@ test('browser exports the saved revision and serves only the bundle downloads', 
   const mediaDirectory = await mkdtemp(join(tmpdir(), 'video-export-'));
   t.after(() => rm(mediaDirectory, { recursive: true, force: true }));
   for (const file of ['database-index-clean-preview.mp4', 'database-index-synthetic.vtt']) {
-    await copyFile(resolve('.local-render/database-index', file), join(mediaDirectory, file));
+    await copyFile(join(pilotMediaDirectory, file), join(mediaDirectory, file));
   }
   const url = await serve(t, { mediaDirectory });
   await fetch(`${url}/pilot`);
@@ -163,7 +165,6 @@ test('browser exports the saved revision and serves only the bundle downloads', 
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: 'stale' }),
   });
   assert.equal(stale.status, 409);
-  const { chromium } = await import(pathToFileURL(resolve('.local-render/browser/node_modules/playwright-core/index.mjs')));
   const browser = await chromium.launch({ executablePath: chrome });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -190,6 +191,10 @@ test('browser exports the saved revision and serves only the bundle downloads', 
     }, source);
   }
   await slider.fill('145');
+  await page.waitForFunction(() => {
+    const video = document.querySelector('video');
+    return !video.seeking && Math.floor(video.currentTime * 30) === 145;
+  });
   await page.getByRole('button', { name: 'Play', exact: true }).click();
   await page.waitForFunction(() => Number(document.querySelector('#frame').textContent) >= 153);
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
@@ -251,7 +256,6 @@ test('browser exports the saved revision and serves only the bundle downloads', 
 
 test('caption edits preview immediately, persist on reload, and stay in a stale tab', { skip: !chrome }, async (t) => {
   const url = await serve(t);
-  const { chromium } = await import(pathToFileURL(resolve('.local-render/browser/node_modules/playwright-core/index.mjs')));
   const browser = await chromium.launch({ executablePath: chrome });
   t.after(() => browser.close());
   const first = await browser.newPage();
@@ -283,7 +287,6 @@ test('caption edits preview immediately, persist on reload, and stay in a stale 
 
 test('browser plays, navigates scenes and captions, and steps across a frame boundary', { skip: !chrome }, async (t) => {
   const url = await serve(t);
-  const { chromium } = await import(pathToFileURL(resolve('.local-render/browser/node_modules/playwright-core/index.mjs')));
   const browser = await chromium.launch({ executablePath: chrome });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
@@ -338,7 +341,6 @@ test('a missing export leaves the preview readable with disabled transport', { s
   const directory = await mkdtemp(join(tmpdir(), 'video-preview-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const url = await serve(t, { mediaDirectory: directory });
-  const { chromium } = await import(pathToFileURL(resolve('.local-render/browser/node_modules/playwright-core/index.mjs')));
   const browser = await chromium.launch({ executablePath: chrome });
   t.after(() => browser.close());
   const page = await browser.newPage();
