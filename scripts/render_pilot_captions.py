@@ -40,6 +40,7 @@ class SavedExport:
     frame_count: int
     framing: list[tuple[int, int, list[dict]]]
     hook: str | None
+    hook_audio: str | None
 
 
 def load_saved_project(path, fps, expected_revision=None):
@@ -62,6 +63,9 @@ def load_saved_project(path, fps, expected_revision=None):
     hook = project.get('hook')
     if 'hook' in project and (not isinstance(hook, str) or not re.fullmatch(r'[a-f0-9]{32}', hook)):
         raise ExportInputError('The saved editor project has an invalid Hook reference')
+    hook_audio = project.get('hookAudio')
+    if 'hookAudio' in project and (not isinstance(hook_audio, str) or not re.fullmatch(r'[a-f0-9]{32}', hook_audio)):
+        raise ExportInputError('The saved editor project has an invalid Hook audio reference')
     frame = 0
     ranges = []
     framing = []
@@ -121,7 +125,7 @@ def load_saved_project(path, fps, expected_revision=None):
             if retained_start < retained_end:
                 cues.append(dict(start=float(retained_start + offset), end=float(retained_end + offset), text=text))
         output_frame += last - first
-    return SavedExport(revision, cues, ranges, output_frame, framing, hook)
+    return SavedExport(revision, cues, ranges, output_frame, framing, hook, hook_audio)
 
 
 def finite_number(value):
@@ -192,7 +196,9 @@ def verify_saved_export(path, profile, ffprobe, frame_count):
         Fraction(video['avg_frame_rate']), int(video['nb_frames'])) != (
         'video', 'audio', profile['width'], profile['height'], profile['fps'], frame_count
     ):
-        raise ValueError('Export does not match the saved portrait profile')
+        raise ValueError(f"Export does not match the saved portrait profile "
+                         f"({video['width']}x{video['height']}, {video['avg_frame_rate']} fps, "
+                         f"{video['nb_frames']} frames, expected {frame_count} frames)")
     duration = Fraction(frame_count, profile['fps'])
     if any(Fraction(stream['start_time']) != 0 or abs(Fraction(stream['duration']) - duration) > Fraction(1, 1000)
            for stream in (video, audio)):
@@ -281,7 +287,7 @@ def trim_filters(ranges, fps, framing=(), *, trim_audio=True):
         filters.append(f'[0:v]trim=start_frame={first}:end_frame={last},setpts=PTS-STARTPTS{transform}[v{index}]')
         parts.append(f'[v{index}]')
     filters.append(f'{"".join(parts)}concat=n={len(parts)}:v=1:a=0[joined]')
-    filters.append(f'[joined]setpts=N/({fps}*TB)[cut]')
+    filters.append(f'[joined]settb=1/{fps},setpts=N[cut]')
     if not trim_audio:
         return ';'.join(filters)
     audio = []
@@ -329,7 +335,10 @@ def main():
     if options.saved_project:
         try:
             saved = load_saved_project(options.saved_project, fps, options.expect_revision)
-            if saved.hook and not options.clean_video:
+            if saved.hook_audio and not options.clean_video:
+                clean_video = (options.saved_project.parent / 'hook-audio' / saved.hook_audio /
+                               f'{saved.hook or "original"}.mp4').resolve()
+            elif saved.hook and not options.clean_video:
                 clean_video = (options.saved_project.parent / 'hooks' / saved.hook / 'video.mp4').resolve()
             verify_clean_video(clean_video, profile, options.ffprobe)
         except ExportInputError as error:

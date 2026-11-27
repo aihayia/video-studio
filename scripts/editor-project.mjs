@@ -99,11 +99,24 @@ export function createProjectStore(directory) {
     if (typeof project.hook !== 'undefined' && (typeof project.hook !== 'string' || !hookIdPattern.test(project.hook))) {
       throw new ProjectError(422, 'editor_project.json has an invalid Hook reference');
     }
+    if ('hookAudio' in project && (typeof project.hookAudio !== 'string' || !hookIdPattern.test(project.hookAudio))) {
+      throw new ProjectError(422, 'editor_project.json has an invalid Hook audio reference');
+    }
     return snapshot(project, source);
   }
 
   return {
     load: (seed) => serialize(() => read(seed)),
+    replaceHookAudio: (expectedRevision, hookAudio) => serialize(async () => {
+      const current = await read();
+      if (!current || expectedRevision !== current.revision) {
+        throw new ProjectError(409, 'The project changed. Reload before saving Hook narration.');
+      }
+      const { hookAudio: previous, ...project } = current.project;
+      if (previous === hookAudio) return current;
+      if (hookAudio !== undefined) project.hookAudio = hookAudio;
+      return write(project);
+    }),
     replaceHook: (expectedRevision, hook) => serialize(async () => {
       const current = await read();
       if (!current || expectedRevision !== current.revision) {

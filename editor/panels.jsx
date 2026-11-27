@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { clock } from './playback.js';
 
 export function Preview({ project, playback, caption, loading, framing }) {
@@ -130,6 +130,31 @@ export function HookForm({ hook, status, disabled, onChange, onSave }) {
       </div>
     </>}
     <output id="hook-status" role="status">{status}</output>
+  </form>;
+}
+
+export function HookAudioForm({ replacement, status, disabled, onSave }) {
+  const input = useRef(null);
+  const [file, setFile] = useState(null);
+  return <form className="subtitle-form" aria-label="Hook narration" onSubmit={async (event) => {
+    event.preventDefault();
+    if (file && await onSave(file) && input.current) {
+      input.current.value = '';
+      setFile(null);
+    }
+  }}>
+    <h2>Hook narration</h2>
+    <label>WAV recording (up to 5 seconds)
+      <input ref={input} type="file" accept=".wav,audio/wav" disabled={disabled}
+        onChange={(event) => setFile(event.target.files[0] ?? null)} />
+    </label>
+    <div className="subtitle-actions">
+      <button type="submit" disabled={disabled || !file}>Save narration</button>
+      {replacement && <button type="button" disabled={disabled} onClick={() => onSave(null)}>
+        Restore original narration
+      </button>}
+    </div>
+    <output role="status">{status}</output>
   </form>;
 }
 

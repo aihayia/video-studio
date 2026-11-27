@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Captions, ExportResult, FramingForm, HookForm, Preview, SubtitleForm, Timeline, TrimForm } from './panels.jsx';
+import { Captions, ExportResult, FramingForm, HookAudioForm, HookForm, Preview, SubtitleForm, Timeline, TrimForm } from './panels.jsx';
 import { framingAt, normalizeKeyframes } from './framing.mjs';
 import { sceneAt, sourceFrame, usePlayback } from './playback.js';
 import './editor.css';
@@ -55,6 +55,7 @@ function Editor() {
   const [downloads, setDownloads] = useState(null);
   const [hook, setHook] = useState(null);
   const [hookStatus, setHookStatus] = useState('');
+  const [hookAudioStatus, setHookAudioStatus] = useState('');
   const playback = usePlayback(project, startFrame);
   const ready = playback.ready && !loading;
   const scene = sceneAt(project, playback.frame);
@@ -199,6 +200,33 @@ function Editor() {
     }
   }
 
+  async function saveHookAudio(file) {
+    if (!ready || saving || needsSave) return false;
+    setSaving(true);
+    setHookAudioStatus(file ? 'Saving Hook narration…' : 'Restoring original narration…');
+    try {
+      const response = await fetch('/pilot/hook-audio', {
+        method: file ? 'PUT' : 'DELETE',
+        headers: { 'Content-Type': 'audio/wav', 'If-Match': `"${project.revision}"` },
+        body: file,
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setHookAudioStatus(data.error);
+        return false;
+      }
+      setStartFrame(data.scenes[0].timelineStart);
+      setProject(data);
+      setHookAudioStatus(file ? 'Hook narration saved' : 'Original narration restored');
+      return true;
+    } catch {
+      setHookAudioStatus('Could not save Hook narration.');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function selectSubtitle(index) {
     if (saving) return;
     const cue = subtitles[index];
@@ -330,6 +358,8 @@ function Editor() {
             discard={framingDirty ? () => { setFramingDraft(undefined); setFramingStatus(''); } : undefined} />
           {trimIndex === 0 && <HookForm hook={hook} status={hookStatus} disabled={!ready || saving || needsSave}
             onChange={(source) => setHook({ ...hook, source })} onSave={saveHook} />}
+          {trimIndex === 0 && <HookAudioForm replacement={project.hookAudioReplacement} status={hookAudioStatus}
+            disabled={!ready || saving || needsSave} onSave={saveHookAudio} />}
         </Timeline>
         <Captions subtitles={subtitles} scene={scene} currentCue={currentCue} selected={cueIndex}
           onSelect={selectSubtitle} ready={ready}>

@@ -14,6 +14,7 @@
 | [PH05-T08 — Edit and render the native Hook scene](native-source-editing/plan.md) | PH05-T05 | Edit the Hook's Manim source, render only that scene, and verify the same successful artifact in preview and export. | Complete for the Database Index pilot |
 | [PH05-T09 — Validate the saved project before export](export-validation/plan.md) | PH05-T05 | Show actionable input errors in the editor before starting caption capture or video encoding. | Complete for the Database Index pilot |
 | [PH05-T10 — Migrate the local editor to React](react-editor/plan.md) | PH05-T09 | Build the React editor and verify the existing browser workflow through the local server. | Complete |
+| [PH05-T11 — Replace the Hook narration](hook-audio-replacement/plan.md) | PH05-T05, PH05-T08, PH05-T10 | Save and reopen a replacement take, verify matching preview and MP4 audio, and preserve the next scene's start frame. | Complete for the Database Index pilot |
 
 ## Run the local editor
 
@@ -43,3 +44,4 @@ Open the **Hook** scene in the timeline. The worker renders without network acce
 4. [Trim scenes](scene-trimming/plan.md) by saving the first retained source frame and the first excluded source frame. The preview and export close the resulting gaps, and the MP4 and WebVTT use the edited timeline. Complete for the Database Index pilot.
 5. [Animate picture position and scale](picture-keyframes/plan.md) using the existing pilot video as the picture layer. Preview and export evaluate the saved keyframes at source frames, so trims preserve framing on retained footage. Complete for the Database Index pilot.
 6. [Edit and render the native Hook scene](native-source-editing/plan.md) and replace its picture in the saved timeline after a successful render. Preview and export use the same saved replacement, and Restore original Hook selects the original picture. Complete for the Database Index pilot.
+7. [Replace the Hook narration](hook-audio-replacement/plan.md) with a local PCM WAV of up to five seconds. Preview and export use the saved take within the existing scene boundaries. Restore original narration independently of the Hook picture. Complete for the Database Index pilot.
