@@ -10,7 +10,7 @@
 | [PH05-T04 — Export a saved revision from the browser](browser-export/plan.md) | PH05-T03 | Export the exact saved revision and expose MP4 and WebVTT downloads in the editor. | Complete |
 | [PH05-T05 — Trim scenes in the local editor](scene-trimming/plan.md) | PH05-T04 | Set frame-accurate scene in and out points, save and reopen the edit, and verify matching preview and export. | Complete for the Database Index pilot |
 | [PH05-T06 — Change scene playback speed](scene-playback-rate/plan.md) | PH05-T05 | Save a scene speed and verify that preview, MP4, and WebVTT follow the retimed timeline. | On hold |
-| [PH05-T07 — Animate picture position and scale](picture-keyframes/plan.md) | PH05-T05 | Save two framing keyframes, reopen them, and verify the pan or zoom in preview and export. | Proposed |
+| [PH05-T07 — Animate picture position and scale](picture-keyframes/plan.md) | PH05-T05 | Save two framing keyframes, reopen them, and verify the pan or zoom in preview and export. | Complete for the Database Index pilot |
 | [PH05-T08 — Edit and render the native Hook scene](native-source-editing/plan.md) | PH05-T05 | Edit the Hook's Manim source, render only that scene, and verify the same successful artifact in preview and export. | Proposed |
 | [PH05-T09 — Validate the saved project before export](export-validation/plan.md) | PH05-T05 | Show actionable input errors in the editor before starting caption capture or video encoding. | Complete for the Database Index pilot |
 | [PH05-T10 — Migrate the local editor to React](react-editor/plan.md) | PH05-T09 | Build the React editor and verify the existing browser workflow through the local server. | Complete |
@@ -33,5 +33,5 @@ Open `http://127.0.0.1:4173`. Rebuild after changing frontend source.
 2. Introduce the revision-checked project contract with [subtitle editing](subtitle-editing/plan.md). Complete. Other timeline, layer, audio, and native source edits follow.
 3. [Validate the saved pilot project and media](export-validation/plan.md), then export the revision through the [CLI](saved-export/plan.md) or [editor](browser-export/plan.md). Complete for the Database Index pilot. Selective rendering and the four pre-production inputs are planned.
 4. [Trim scenes](scene-trimming/plan.md) by saving the first retained source frame and the first excluded source frame. The preview and export close the resulting gaps, and the MP4 and WebVTT use the edited timeline. Complete for the Database Index pilot.
-5. [Animate picture position and scale](picture-keyframes/plan.md) using the existing pilot video as the picture layer. Proposed.
+5. [Animate picture position and scale](picture-keyframes/plan.md) using the existing pilot video as the picture layer. Preview and export evaluate the saved keyframes at source frames, so trims preserve framing on retained footage. Complete for the Database Index pilot.
 6. [Edit and render the native Hook scene](native-source-editing/plan.md) and replace its picture in the saved timeline after a successful render. Proposed.

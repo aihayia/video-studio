@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createProjectStore, ProjectError } from './editor-project.mjs';
 import { exportRevision } from './editor-export.mjs';
+import { normalizeKeyframes } from '../editor/framing.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const editorBuild = join(root, 'editor/dist');
@@ -55,11 +56,12 @@ async function pilot(mediaDirectory, store) {
   const saved = await store.load(video?.size && sourceSubtitles.length ? seed : null);
   const project = saved?.project ?? seed;
   let frameCount = 0;
-  const scenes = project.scenes.map(({ name, startFrame, endFrame, inFrame = startFrame, outFrame = endFrame }) => {
+  const scenes = project.scenes.map(({ name, startFrame, endFrame, inFrame = startFrame, outFrame = endFrame, keyframes }) => {
     const timelineStart = frameCount;
     frameCount += outFrame - inFrame;
     return { name, start: timelineStart / fps, end: frameCount / fps, timelineStart,
-      timelineEnd: frameCount, startFrame, endFrame, inFrame, outFrame };
+      timelineEnd: frameCount, startFrame, endFrame, inFrame, outFrame,
+      keyframes: normalizeKeyframes(keyframes, { startFrame, endFrame }) };
   });
   return {
     available: Boolean(video?.size && saved), missingVideo: !video?.size, width, height, fps,
@@ -136,12 +138,14 @@ export function createPreviewServer({
         }
         return;
       }
-      if (path === '/pilot/trim' && request.method === 'PUT') {
+      if ((path === '/pilot/trim' || path === '/pilot/framing') && request.method === 'PUT') {
         const data = await readJson(request);
         const view = await pilot(mediaDirectory, store);
         if (!view.available) throw new ProjectError(404, 'Pilot assets are unavailable');
-        const saved = await store.trim(data ?? {});
-        json(response, 200, { revision: saved.revision });
+        const framing = path === '/pilot/framing';
+        const saved = await (framing ? store.framePicture(data ?? {}) : store.trim(data ?? {}));
+        json(response, 200, { revision: saved.revision,
+          ...(framing && { keyframes: saved.project.scenes[data.sceneIndex].keyframes ?? null }) });
         return;
       }
       if (path === '/pilot/subtitles' && request.method === 'PUT') {

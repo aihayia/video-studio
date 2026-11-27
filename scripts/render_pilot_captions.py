@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from shutil import copyfile
 import subprocess
+from sys import float_info
 from tempfile import TemporaryDirectory
 import tomllib
 from uuid import uuid4
@@ -37,6 +38,7 @@ class SavedExport:
     cues: list[dict]
     ranges: list[tuple[int, int]]
     frame_count: int
+    framing: list[tuple[int, int, list[dict]]]
 
 
 def load_saved_project(path, fps, expected_revision=None):
@@ -58,6 +60,7 @@ def load_saved_project(path, fps, expected_revision=None):
         raise ExportInputError('The saved editor project has no valid subtitle list')
     frame = 0
     ranges = []
+    framing = []
     for index, scene in enumerate(project['scenes'], 1):
         label = f'Scene {index}'
         if not isinstance(scene, dict):
@@ -74,6 +77,15 @@ def load_saved_project(path, fps, expected_revision=None):
             ranges[-1] = (ranges[-1][0], last)
         else:
             ranges.append((first, last))
+        if 'keyframes' in scene:
+            keys = scene['keyframes']
+            if (not isinstance(keys, list) or len(keys) != 2 or
+                any(not isinstance(key, dict) or type(key.get('frame')) is not int or
+                    not start <= key['frame'] < end or
+                    not all(finite_number(key.get(field)) for field in ('x', 'y', 'scale')) or
+                    key['scale'] <= 0 for key in keys) or keys[0]['frame'] == keys[1]['frame']):
+                raise ExportInputError(f'{label} has invalid picture keyframes')
+            framing.append((first, last, sorted(keys, key=lambda key: key['frame'])))
         frame = end
     if frame != DURATION * fps:
         raise ExportInputError(f'{label} ends at frame {frame}. Expected the clean pilot to end at frame {DURATION * fps}')
@@ -105,7 +117,11 @@ def load_saved_project(path, fps, expected_revision=None):
             if retained_start < retained_end:
                 cues.append(dict(start=float(retained_start + offset), end=float(retained_end + offset), text=text))
         output_frame += last - first
-    return SavedExport(revision, cues, ranges, output_frame)
+    return SavedExport(revision, cues, ranges, output_frame, framing)
+
+
+def finite_number(value):
+    return type(value) in (float, int) and abs(value) <= float_info.max
 
 
 def pcm(path):
@@ -220,17 +236,57 @@ def verify_clean_video(path, profile, ffprobe):
             raise ExportInputError(f'{path.name} {label} must span 0-{DURATION} seconds at the pilot timing')
 
 
-def trim_filters(ranges, fps):
+def picture_filter(first, keys):
+    left, right = keys
+    progress = f"clip((N+({first - left['frame']}))/{right['frame'] - left['frame']},0,1)"
+
+    def interpolate(field):
+        return f"({left[field]}*(1-ld(0))+{right[field]}*ld(0))"
+
+    # Inverse-map each output pixel to the source. Keep the buffer size fixed even
+    # for a large zoom, and use the same center pivot for luma and chroma.
+    def plane(channel, subsample, black):
+        x = f"(X+0.5-W/2-{interpolate('x')}/{subsample})/ld(1)+W/2"
+        y = f"(Y+0.5-H/2-{interpolate('y')}/{subsample})/ld(1)+H/2"
+        return (f"{channel}='st(0,{progress});st(1,{interpolate('scale')});st(2,{x});st(3,{y});"
+                f"if(gte(ld(2),0)*lt(ld(2),W)*gte(ld(3),0)*lt(ld(3),H),"
+                f"{channel}(ld(2)-0.5,ld(3)-0.5),{black})'")
+
+    return 'format=yuv420p,geq=' + ':'.join(plane(*args) for args in (
+        ('lum', 1, 16), ('cb', 2, 128), ('cr', 2, 128),
+    ))
+
+
+def trim_filters(ranges, fps, framing=(), *, trim_audio=True):
     filters = []
     parts = []
+    picture = []
+    for first, last in ranges:
+        cursor = first
+        for start, end, keys in framing:
+            if not first <= start < last:
+                continue
+            if cursor < start:
+                picture.append((cursor, start, None))
+            picture.append((start, end, keys))
+            cursor = end
+        if cursor < last:
+            picture.append((cursor, last, None))
+    for index, (first, last, keys) in enumerate(picture):
+        transform = ',' + picture_filter(first, keys) if keys else ''
+        filters.append(f'[0:v]trim=start_frame={first}:end_frame={last},setpts=PTS-STARTPTS{transform}[v{index}]')
+        parts.append(f'[v{index}]')
+    filters.append(f'{"".join(parts)}concat=n={len(parts)}:v=1:a=0[joined]')
+    filters.append(f'[joined]setpts=N/({fps}*TB)[cut]')
+    if not trim_audio:
+        return ';'.join(filters)
+    audio = []
     for index, (first, last) in enumerate(ranges):
-        filters.append(f'[0:v]trim=start_frame={first}:end_frame={last},setpts=PTS-STARTPTS[v{index}]')
         filters.append(
             f'[0:a]atrim=start={first / fps:.9f}:end={last / fps:.9f},asetpts=PTS-STARTPTS[a{index}]'
         )
-        parts.append(f'[v{index}][a{index}]')
-    filters.append(f'{"".join(parts)}concat=n={len(parts)}:v=1:a=1[joined][audio]')
-    filters.append(f'[joined]setpts=N/({fps}*TB)[cut]')
+        audio.append(f'[a{index}]')
+    filters.append(f'{"".join(audio)}concat=n={len(audio)}:v=0:a=1[audio]')
     return ';'.join(filters)
 
 
@@ -319,8 +375,8 @@ def main():
         if options.synthetic:
             command.extend(['-i', str(narration)])
         video_filter = '[0:v]'
-        if trimmed:
-            video_filter = trim_filters(saved.ranges, fps) + ';[cut]'
+        if saved and (trimmed or saved.framing):
+            video_filter = trim_filters(saved.ranges, fps, saved.framing, trim_audio=trimmed) + ';[cut]'
         command.extend(['-filter_complex', f'{video_filter}[1:v]overlay=y={CAPTION_BAND_TOP * scale}[captioned]',
                         '-map', '[captioned]', '-c:v', 'libx264', '-crf', '15', '-pix_fmt', 'yuv420p'])
         if options.synthetic:

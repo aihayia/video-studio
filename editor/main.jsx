@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Captions, ExportResult, Preview, SubtitleForm, Timeline, TrimForm } from './panels.jsx';
+import { Captions, ExportResult, FramingForm, Preview, SubtitleForm, Timeline, TrimForm } from './panels.jsx';
+import { framingAt, normalizeKeyframes } from './framing.mjs';
 import { sceneAt, sourceFrame, usePlayback } from './playback.js';
 import './editor.css';
 
@@ -46,6 +47,8 @@ function Editor() {
   const [trimIndex, setTrimIndex] = useState(-1);
   const [trimDraft, setTrimDraft] = useState(null);
   const [trimStatus, setTrimStatus] = useState('');
+  const [framingDraft, setFramingDraft] = useState(undefined);
+  const [framingStatus, setFramingStatus] = useState('');
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState('');
@@ -56,6 +59,15 @@ function Editor() {
   const sourceMs = sourceFrame(project, playback.frame) * 1000 / (project?.fps ?? 30) + 1e-7;
   const currentCue = subtitles.findIndex(({ startMs, endMs }) => startMs <= sourceMs && sourceMs < endMs);
   const trimScene = project?.scenes[trimIndex];
+  const framingValues = framingDraft === undefined ? trimScene?.keyframes : framingDraft;
+  const draftKeys = framingDraft?.map((key) => Object.fromEntries(Object.entries(key)
+    .map(([field, value]) => [field, value === '' ? NaN : Number(value)])));
+  const validKeys = trimScene && normalizeKeyframes(draftKeys, trimScene);
+  const framingDirty = framingDraft !== undefined;
+  const previewKeys = scene === trimScene && framingDirty
+    ? framingDraft === null ? undefined : validKeys ?? scene?.keyframes
+    : scene?.keyframes;
+  const framing = framingAt(previewKeys, sourceFrame(project, playback.frame));
   const subtitleDirty = Boolean(project && JSON.stringify(subtitles) !== JSON.stringify(project.subtitles));
   const trimDirty = Boolean(trimScene && (trimDraft?.first !== String(trimScene.inFrame) ||
     trimDraft?.last !== String(trimScene.outFrame)));
@@ -63,9 +75,10 @@ function Editor() {
   const outFrame = Number(trimDraft?.last || NaN);
   const validTrim = trimScene && Number.isInteger(inFrame) && Number.isInteger(outFrame) &&
     inFrame >= trimScene.startFrame && inFrame < outFrame && outFrame <= trimScene.endFrame;
-  const canSaveTrim = ready && !saving && validTrim && trimDirty && subtitleValid && !subtitleDirty;
+  const canSaveTrim = ready && !saving && validTrim && trimDirty && subtitleValid && !subtitleDirty && !framingDirty;
   const canSaveSubtitles = ready && !saving && subtitleValid && subtitleDirty;
-  const needsSave = trimDirty || subtitleDirty || !subtitleValid;
+  const canSaveFraming = ready && !saving && framingDirty && (framingDraft === null || Boolean(validKeys));
+  const needsSave = trimDirty || subtitleDirty || !subtitleValid || framingDirty;
   const canExport = ready && !saving && !exporting && !needsSave;
 
   function applyProject(next, reopenScene = -1) {
@@ -81,6 +94,8 @@ function Editor() {
     setTrimIndex(reopened ? reopenScene : -1);
     setTrimDraft(reopened ? trimValues(reopened) : null);
     setTrimStatus('');
+    setFramingDraft(undefined);
+    setFramingStatus('');
   }
 
   useEffect(() => {
@@ -109,10 +124,44 @@ function Editor() {
   function selectScene(index) {
     if (saving) return;
     const selected = project.scenes[index];
+    if (framingDirty && index !== trimIndex) {
+      playback.seek(selected.timelineStart);
+      setFramingStatus('Save or discard the framing draft to edit another scene.');
+      return;
+    }
+    if (index !== trimIndex) {
+      setFramingDraft(undefined);
+      setFramingStatus('');
+    }
     setTrimIndex(index);
     setTrimDraft(trimValues(selected));
     setTrimStatus('');
     playback.seek(selected.timelineStart);
+  }
+
+  async function saveFraming(event) {
+    event.preventDefault();
+    if (!canSaveFraming) return;
+    setSaving(true);
+    try {
+      const { ok, data } = await send('/pilot/framing', 'PUT', {
+        expectedRevision: project.revision, sceneIndex: trimIndex,
+        keyframes: framingDraft === null ? null : validKeys,
+      });
+      if (!ok) {
+        setFramingStatus(data.error);
+        return;
+      }
+      setStartFrame(playback.frame);
+      setProject({ ...project, revision: data.revision, scenes: project.scenes.map((item, index) =>
+        index === trimIndex ? { ...item, keyframes: data.keyframes ?? undefined } : item) });
+      setFramingDraft(undefined);
+      setFramingStatus('Framing saved');
+    } catch {
+      setFramingStatus('Could not save framing. Your draft is still here.');
+    } finally {
+      setSaving(false);
+    }
   }
 
   function selectSubtitle(index) {
@@ -235,10 +284,15 @@ function Editor() {
       </div>
       <ExportResult status={exportStatus} downloads={downloads} />
       <div className="workspace">
-        <Preview project={project} playback={playback} caption={subtitles[currentCue]?.text} loading={loading} />
+        <Preview project={project} playback={playback} caption={subtitles[currentCue]?.text}
+          loading={loading} framing={framing} />
         <Timeline project={project} playback={playback} currentScene={scene} onScene={selectScene}>
           <TrimForm scene={trimScene} values={trimDraft} onChange={editTrim} onSave={saveTrim}
-            status={trimStatus} disabled={!ready || saving} canSave={canSaveTrim} />
+            status={trimStatus} disabled={!ready || saving || framingDirty} canSave={canSaveTrim} />
+          <FramingForm scene={trimScene} values={framingValues} onChange={setFramingDraft} onSave={saveFraming}
+            status={framingStatus} disabled={!ready || saving} canSave={canSaveFraming}
+            reset={() => setFramingDraft(trimScene.keyframes ? null : undefined)}
+            discard={framingDirty ? () => { setFramingDraft(undefined); setFramingStatus(''); } : undefined} />
         </Timeline>
         <Captions subtitles={subtitles} scene={scene} currentCue={currentCue} selected={cueIndex}
           onSelect={selectSubtitle} ready={ready}>

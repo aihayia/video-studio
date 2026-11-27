@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { normalizeKeyframes } from '../editor/framing.mjs';
 
 export class ProjectError extends Error {
   constructor(status, message) {
@@ -87,6 +88,9 @@ export function createProjectStore(directory) {
         const name = typeof scene?.name === 'string' ? ` (${scene.name})` : '';
         throw new ProjectError(422, `Scene ${index + 1}${name} has an invalid source or trim range`);
       }
+      if (scene.keyframes !== undefined && !normalizeKeyframes(scene.keyframes, scene)) {
+        throw new ProjectError(422, `Scene ${index + 1} has invalid picture keyframes`);
+      }
       end = scene.endFrame;
     }
     if (end === 0) throw new ProjectError(422, 'editor_project.json has no scenes');
@@ -95,6 +99,23 @@ export function createProjectStore(directory) {
 
   return {
     load: (seed) => serialize(() => read(seed)),
+    framePicture: ({ expectedRevision, sceneIndex, keyframes }) => serialize(async () => {
+      const current = await read();
+      if (!current) throw new ProjectError(404, 'Open the pilot before editing framing');
+      if (expectedRevision !== current.revision) {
+        throw new ProjectError(409, 'The project changed in another tab. Your framing draft is still here.');
+      }
+      const scenes = current.project.scenes;
+      const scene = Number.isInteger(sceneIndex) && scenes[sceneIndex];
+      const validated = scene && normalizeKeyframes(keyframes, scene);
+      if (!scene || (keyframes !== null && !validated)) {
+        throw new ProjectError(400, 'Choose two distinct source frames with finite offsets and positive scales');
+      }
+      const { keyframes: previous, ...replacement } = scene;
+      if (JSON.stringify(previous) === JSON.stringify(validated)) return current;
+      if (validated) replacement.keyframes = validated;
+      return write({ ...current.project, scenes: scenes.map((item, index) => index === sceneIndex ? replacement : item) });
+    }),
     trim: ({ expectedRevision, sceneIndex, inFrame, outFrame }) => serialize(async () => {
       const current = await read();
       if (!current) throw new ProjectError(404, 'Open the pilot before trimming');

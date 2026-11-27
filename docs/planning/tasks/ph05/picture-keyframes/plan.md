@@ -1,7 +1,7 @@
 # PH05-T07 — Animate picture position and scale
 
 - **Phase** [PH05 — Production CLI and local editor](../README.md)
-- **Approval** Awaiting confirmation of keyframe timing and trim behavior.
+- **Approval** Confirmed in chat for source-frame timing, linear interpolation, and trim behavior.
 
 The editor previews and exports a trimmed Database Index pilot with captions overlaid on the picture. Add two framing keyframes per scene so users can create a pan or zoom using the existing render.
 
@@ -30,10 +30,11 @@ Apply the transform to the video element under the caption overlay in preview. I
 
 | Path | Change | Purpose |
 |---|---|---|
-| `editor/index.html`, `editor/editor.js`, `editor/editor.css` | Modify | Keyframe controls and preview framing |
+| `editor/main.jsx`, `editor/panels.jsx`, `editor/editor.css` | Modify | React keyframe controls and preview framing |
+| `editor/framing.mjs` | New | Share keyframe validation with the project store and evaluate framing in preview |
 | `scripts/editor-project.mjs`, `scripts/preview-editor.mjs` | Modify | Revision-checked save and validation |
 | `scripts/render_pilot_captions.py` | Modify | Apply picture transforms before captions |
-| `tests/editor-preview.test.mjs`, `tests/test_saved_project_export.py` | Modify | Persistence, interpolation, and export coverage |
+| `tests/editor-preview.test.mjs` | Modify | Persistence, interpolation, and export coverage |
 
 ## 5. Boundary cases
 
@@ -52,4 +53,6 @@ Apply the transform to the video element under the caption overlay in preview. I
 
 ## 7. Execution results
 
-Implementation and behavior verification are pending.
+- Added the picture framing form to the React scene inspector. The monitor applies draft or saved framing beneath the caption overlay. Saving or resetting uses the revision-checked project store.
+- The exporter applies framing to retained picture frames before compositing captions. The existing trim ranges still determine narration and WebVTT timing.
+- The editor tests verify save, reopen, reset, validation, stale-write rejection, and preservation of keyframes hidden by a trim. Chromium and decoded MP4 samples verify framing before, at, between, and after the keyframes.

@@ -73,11 +73,113 @@ test('subtitle revisions round-trip and reject stale or invalid edits', async (t
 
 const chrome = process.env.VIDEO_STUDIO_CHROME;
 
+test('picture keyframes survive trim, reject stale saves, and reset', async (t) => {
+  const url = await serve(t);
+  const load = async () => (await fetch(`${url}/pilot`)).json();
+  const put = (route, expectedRevision, data) => fetch(`${url}/pilot/${route}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedRevision, sceneIndex: 0, ...data }),
+  });
+  const initial = await load();
+  const keyframes = [{ frame: 10, x: 0, y: 0, scale: 1 }, { frame: 70, x: 120, y: -60, scale: 2 }];
+  assert.equal((await put('framing', initial.revision, { keyframes })).status, 200);
+  const saved = await load();
+  assert.deepEqual(saved.scenes[0].keyframes, keyframes);
+  assert.equal((await put('framing', initial.revision, { keyframes: null })).status, 409);
+  assert.equal((await put('framing', saved.revision, { keyframes: [keyframes[0], keyframes[0]] })).status, 400);
+  assert.equal((await put('trim', saved.revision, { inFrame: 40, outFrame: 150 })).status, 200);
+  const trimmed = await load();
+  assert.deepEqual(trimmed.scenes[0].keyframes, keyframes);
+  assert.equal((await put('framing', trimmed.revision, { keyframes: null })).status, 200);
+  assert.equal((await load()).scenes[0].keyframes, undefined);
+});
+
 async function localFFmpeg() {
   if (process.env.VIDEO_STUDIO_FFMPEG) return process.env.VIDEO_STUDIO_FFMPEG;
   const installs = await readdir('.local-render/ffmpeg', { withFileTypes: true });
   return resolve('.local-render/ffmpeg', installs.find((entry) => entry.isDirectory()).name, 'bin/ffmpeg.exe');
 }
+
+test('framing agrees at saved and interpolated frames after trimming', { skip: !chrome }, async (t) => {
+  const mediaDirectory = await mkdtemp(join(tmpdir(), 'video-framing-'));
+  t.after(() => rm(mediaDirectory, { recursive: true, force: true }));
+  for (const file of ['database-index-clean-preview.mp4', 'database-index-synthetic.vtt']) {
+    await copyFile(join(pilotMediaDirectory, file), join(mediaDirectory, file));
+  }
+  const url = await serve(t, { mediaDirectory });
+  const load = async () => (await fetch(`${url}/pilot`)).json();
+  const browser = await chromium.launch({ executablePath: chrome });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(url);
+  await page.getByRole('button', { name: 'Hook', exact: true }).click();
+  await page.getByRole('button', { name: 'Add keyframes' }).click();
+  const first = page.getByRole('group', { name: 'Keyframe 1' });
+  const last = page.getByRole('group', { name: 'Keyframe 2' });
+  await first.getByLabel('Source frame').fill('10');
+  await last.getByLabel('Source frame').fill('14');
+  await last.getByLabel('X offset (px)').fill('200');
+  await last.getByLabel('Y offset (px)').fill('-100');
+  await last.getByLabel('Scale').fill('0.5');
+  await page.getByRole('button', { name: 'Save framing' }).click();
+  await page.getByText('Framing saved', { exact: true }).waitFor();
+  async function trim(sceneIndex, inFrame, outFrame) {
+    const { revision: expectedRevision } = await load();
+    const response = await fetch(`${url}/pilot/trim`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision, sceneIndex, inFrame, outFrame }),
+    });
+    assert.equal(response.status, 200);
+  }
+  await trim(0, 9, 16);
+  const initial = await load();
+  for (const [index, scene] of initial.scenes.entries()) {
+    if (index) await trim(index, scene.startFrame, scene.startFrame + 2);
+  }
+  await page.reload();
+  await page.getByRole('button', { name: 'Hook', exact: true }).click();
+  assert.equal(await last.getByLabel('Scale').inputValue(), '0.5');
+  const slider = page.getByRole('slider', { name: 'Timeline position' });
+  const samples = [[0, 9, 0, 0, 1], [1, 10, 0, 0, 1], [3, 12, 100, -50, 0.75],
+    [5, 14, 200, -100, 0.5], [6, 15, 200, -100, 0.5]];
+  for (const [edited, , x, y, scale] of samples) {
+    await slider.fill(String(edited));
+    await page.waitForFunction((frame) => Number(document.querySelector('#frame').textContent) === frame, edited);
+    const transform = await page.locator('video').evaluate((video) => {
+      const matrix = new DOMMatrix(getComputedStyle(video).transform);
+      const { width, height } = video.getBoundingClientRect();
+      return [matrix.e * matrix.a / width * 1080, matrix.f * matrix.d / height * 1920, matrix.a];
+    });
+    [x, y, scale].forEach((expected, index) => assert(Math.abs(transform[index] - expected) < 0.05,
+      `Frame ${edited}: expected ${[x, y, scale]}, received ${transform}`));
+  }
+  await page.getByRole('button', { name: 'Export MP4' }).click();
+  const download = page.getByRole('link', { name: 'Download MP4' });
+  await download.waitFor({ timeout: 120_000 });
+  const rendered = join(mediaDirectory, (await download.getAttribute('href')).slice(1));
+  const clean = join(mediaDirectory, 'database-index-clean-preview.mp4');
+  const ffmpeg = await localFFmpeg();
+  const sample = async (file, frame, filter = '') => (await run(ffmpeg, [
+    '-v', 'error', '-ss', (Math.max(0, frame - 0.01) / 30).toFixed(6), '-i', file,
+    '-frames:v', '1', '-vf', filter + 'crop=1080:960:0:0,scale=54:48,format=gray',
+    '-f', 'rawvideo', 'pipe:1',
+  ], { encoding: 'buffer' })).stdout;
+  for (const [edited, source, x, y, scale] of samples) {
+    const reference = `scale=${1080 * scale}:${1920 * scale},pad=1080:1920:(ow-iw)/2+${x}:(oh-ih)/2+${y},`;
+    const [actual, expected] = await Promise.all([sample(rendered, edited), sample(clean, source, reference)]);
+    assert.equal(actual.length, 54 * 48);
+    const difference = actual.reduce((sum, pixel, index) => sum + Math.abs(pixel - expected[index]), 0) / actual.length;
+    assert(difference < 2, `Framing differs at output frame ${edited} by ${difference}`);
+  }
+  await trim(0, 12, 16);
+  await page.reload();
+  await page.getByRole('button', { name: 'Hook', exact: true }).click();
+  assert.equal(await first.getByLabel('Source frame').inputValue(), '10');
+  await page.getByRole('button', { name: 'Reset framing' }).click();
+  await page.getByRole('button', { name: 'Save framing' }).click();
+  await page.getByText('Framing saved', { exact: true }).waitFor();
+  assert.equal((await load()).scenes[0].keyframes, undefined);
+});
 
 test('export diagnoses invalid saved inputs before producing a bundle', { skip: !chrome }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'video-preflight-'));
