@@ -23,7 +23,7 @@
 | [PH05-T17 — Assemble a storyboard preview](assemble-draft-preview/plan.md) | PH05-T16 | Join scene renders in storyboard order into a frame-accurate preview MP4. | Complete |
 | [PH05-T18 — Add narration to a storyboard preview](narrated-draft-preview/plan.md) | PH05-T17 | Play a recorded take at each scene's start and preserve the assembled picture cuts. | Complete |
 | [PH05-T19 — Add captions to a narrated preview](draft-preview-captions/plan.md) | PH05-T18 | Place captions on the assembled timeline and publish a matching MP4 and WebVTT. | Complete |
-| [PH05-T20 — Review a draft in the local frontend](browser-draft-preview/plan.md) | PH05-T10, PH05-T19 | Play and seek a draft preview and toggle its caption track in the browser. | Proposed |
+| [PH05-T20 — Review a draft in the local frontend](browser-draft-preview/plan.md) | PH05-T10, PH05-T19 | Play and seek a draft preview and toggle its caption track in the browser. | Complete |
 
 ## Run the local editor
 
@@ -151,4 +151,15 @@ Save a UTF-8 JSON file keyed by storyboard scene ID. Use integer milliseconds re
 python -m scripts.assemble_draft_preview draft --narration-dir takes --captions cues.json
 ```
 
-The command reports the narrated MP4 and `captions.vtt` paths in a new preview folder under the selected portrait profile. Open the MP4 in a player that supports external WebVTT captions and load the reported VTT file.
+The command reports the narrated MP4 and `captions.vtt` paths in a new preview folder under the selected portrait profile.
+
+## Review the assembled draft in your browser
+
+Pass the folder reported by the assembler to the local editor server.
+
+```powershell
+npm run build
+node scripts/preview-editor.mjs --draft-preview "<bundle-directory>"
+```
+
+Open `http://127.0.0.1:4173/draft-preview` and use the video controls to play, seek, and toggle captions. The server identifies any required file missing from the selected bundle on startup.

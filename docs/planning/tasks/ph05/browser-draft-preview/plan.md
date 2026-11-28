@@ -1,7 +1,7 @@
 # PH05-T20 — Review a draft in the local frontend
 
 - **Phase** [PH05 — Production CLI and local editor](../README.md)
-- **Approval** Pending review.
+- **Approval** Approved in chat.
 
 The local frontend opens the Database Index pilot. The draft CLI now creates a matching narrated MP4 and WebVTT for other videos. Add a browser review page for a selected draft bundle so users can watch it, seek, and toggle captions locally.
 
@@ -50,4 +50,6 @@ Read the directory from the server command line. Expose only the two fixed bundl
 
 ## 7. Execution results
 
-Implementation and runtime verification are pending.
+The local editor now serves the selected bundle at `/draft-preview`. The server checks for both bundle files at startup and serves the MP4 through its existing byte-range handler.
+
+The editor suite covers the draft page, file allowlist, byte ranges, missing files, unconfigured routes, and Chrome playback and caption selection. A separate smoke test assembled a narrated MP4 and WebVTT with the Python CLI and verified playback, seeking, and an active cue through the CLI-started server.

@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import { createProjectStore, ProjectError } from './editor-project.mjs';
@@ -16,6 +17,10 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const editorBuild = join(root, 'editor/dist');
 const videoName = 'database-index-clean-preview.mp4';
 const captionName = 'database-index-synthetic.vtt';
+const draftMedia = [
+  ['/draft-preview/video', 'storyboard-preview-narrated.mp4', 'video/mp4'],
+  ['/draft-preview/captions.vtt', 'captions.vtt', 'text/vtt; charset=utf-8'],
+];
 const storyboard = join(root, 'docs/planning/tasks/ph02/storyboard/plan.md');
 const profiles = join(root, 'configs/render_profiles/defaults.toml');
 
@@ -126,6 +131,7 @@ function json(response, status, value, head = false) {
 export function createPreviewServer({
   mediaDirectory = join(root, '.local-render/database-index'),
   projectDirectory = join(root, '.local-render/editor/database-index'),
+  draftPreviewDirectory,
   renderHook = defaultRenderHook,
 } = {}) {
   const store = createProjectStore(projectDirectory);
@@ -143,6 +149,12 @@ export function createPreviewServer({
     ['/', [join(editorBuild, 'index.html'), 'text/html; charset=utf-8']],
     ['/media/video', [join(mediaDirectory, videoName), 'video/mp4']],
   ]);
+  if (draftPreviewDirectory) {
+    routes.set('/draft-preview', routes.get('/'));
+    for (const [path, filename, type] of draftMedia) {
+      routes.set(path, [join(draftPreviewDirectory, filename), type]);
+    }
+  }
   return createServer(async (request, response) => {
     try {
       const path = new URL(request.url, 'http://127.0.0.1').pathname;
@@ -288,7 +300,7 @@ export function createPreviewServer({
         : audio ? [audioVideo(projectDirectory, audio[1], audio[2]), 'video/mp4'] : routes.get(path);
       const info = route && await fileInfo(route[0]);
       if (!info) {
-        if (path === '/') {
+        if (path === '/' || (path === '/draft-preview' && draftPreviewDirectory)) {
           response.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
             .end('Editor build missing. Run npm ci and npm run build from the repository root.');
           return;
@@ -325,8 +337,25 @@ export function createPreviewServer({
 }
 
 if (import.meta.main) {
-  const port = Number(process.env.PORT || 4173);
-  createPreviewServer().listen(port, '127.0.0.1', () => {
-    process.stdout.write(`Video Studio preview: http://127.0.0.1:${port}\n`);
-  });
+  try {
+    const { values } = parseArgs({ options: { 'draft-preview': { type: 'string' } } });
+    const draftPreviewDirectory = values['draft-preview'];
+    if (draftPreviewDirectory !== undefined) {
+      if (!draftPreviewDirectory.trim()) throw new Error('Pass a bundle directory to --draft-preview.');
+      for (const [, filename] of draftMedia) {
+        const path = join(draftPreviewDirectory, filename);
+        if (!(await fileInfo(path).catch(() => null))?.size) {
+          throw new Error(`Draft preview file missing, empty or inaccessible: ${path}`);
+        }
+      }
+    }
+    const port = Number(process.env.PORT || 4173);
+    createPreviewServer({ draftPreviewDirectory }).listen(port, '127.0.0.1', () => {
+      process.stdout.write(`Video Studio preview: http://127.0.0.1:${port}\n`);
+      if (draftPreviewDirectory) process.stdout.write(`Draft preview: http://127.0.0.1:${port}/draft-preview\n`);
+    });
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  }
 }

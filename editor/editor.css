@@ -41,6 +41,15 @@ button:disabled { opacity: .48; cursor: default; }
 .mode { border: 1px solid var(--border); border-radius: 999px; padding: 6px 10px; }
 
 main { max-width: 1496px; margin: auto; padding: 22px clamp(16px, 4vw, 52px) 32px; }
+.draft-review { max-width: 760px; }
+.draft-review a { color: var(--accent); }
+.draft-review video {
+  display: block;
+  width: 100%;
+  height: min(72vh, 980px);
+  border-radius: 12px;
+  background: #000;
+}
 .project-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
 h1 { font-size: clamp(25px, 3.4vw, 34px); line-height: 1; margin: 0; letter-spacing: -.035em; }
 .project-heading p { margin: 6px 0 0; }

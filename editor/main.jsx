@@ -372,4 +372,23 @@ function Editor() {
   </>;
 }
 
-createRoot(document.getElementById('root')).render(<Editor />);
+function DraftPreview() {
+  useEffect(() => {
+    document.title = 'Video Studio · Draft preview';
+  }, []);
+  return (
+    <main className="draft-review">
+      <div className="project-heading">
+        <h1>Draft preview</h1>
+        <a href="/">Pilot editor</a>
+      </div>
+      <video aria-label="Draft video" controls playsInline preload="metadata" src="/draft-preview/video">
+        <track kind="captions" label="Captions" src="/draft-preview/captions.vtt" />
+      </video>
+    </main>
+  );
+}
+
+createRoot(document.getElementById('root')).render(
+  window.location.pathname === '/draft-preview' ? <DraftPreview /> : <Editor />,
+);
