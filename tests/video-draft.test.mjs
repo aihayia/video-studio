@@ -184,13 +184,14 @@ test('draft export requires saved previews and preserves the successful MP4 afte
   ] }), {
     listNarrationVoices: async () => [{ id: 'kokoro', available: true }],
     synthesizeNarration: async () => oneSecondWave(),
-    exportDraft: async ({ output }) => {
+    exportDraft: async ({ output, captionsOutput }) => {
       if (++exports === 2) {
         begin();
         await new Promise((resolve) => { release = resolve; });
       }
-      if (exports === 3) throw new Error('Capture failed');
+      if (exports === 4) throw new Error('Capture failed');
       await writeFile(output, `export ${exports}`);
+      if (captionsOutput) await writeFile(captionsOutput, 'WEBVTT\n\n00:00:00.000 --> 00:00:00.500\nReady.\n');
     },
   });
   const post = (path, body) => fetch(url + '/api/video-drafts' + path, {
@@ -215,17 +216,35 @@ test('draft export requires saved previews and preserves the successful MP4 afte
   await save('save-visuals', { sources: { backgroundColor: '#112233', background: '', manim: '', web: '' } });
   await save('render-visuals');
   await save('export');
+  assert.equal(draft.export.captionsUrl, undefined);
+  assert.equal(draft.export.revision, draft.revision);
+  const overlapping = await act('captions', { cues: [
+    { start_ms: 0, end_ms: 400, text: 'Ready' }, { start_ms: 399, end_ms: 500, text: 'Overlap' },
+  ] });
+  assert.equal(overlapping.status, 400);
+  assert.match((await overlapping.json()).error, /overlap/i);
+  const tooLong = await act('captions', { cues: [{ start_ms: 0, end_ms: 1001, text: 'Outside scene' }] });
+  assert.equal(tooLong.status, 400);
+  const cues = [{ start_ms: 0, end_ms: 500, text: 'Ready.' }];
+  await save('captions', { cues });
+  assert.deepEqual((await (await fetch(url + '/api/video-drafts' + path)).json()).scenes[0].captions, cues);
   const published = draft.export;
-  assert.equal(published.revision, draft.revision);
+  assert.notEqual(published.revision, draft.revision);
   const inFlight = act('export');
   await exporting;
-  await save('save-visuals', { sources: { backgroundColor: '#332211', background: '', manim: '', web: '' } });
+  await save('captions', { cues: [{ ...cues[0], end_ms: 600 }] });
   release();
   assert.equal((await inFlight).status, 409);
   assert.equal(await (await fetch(url + published.url)).text(), 'export 1');
   await save('render-visuals');
+  await save('export');
+  const captioned = draft.export;
+  const track = await fetch(url + captioned.captionsUrl);
+  assert.match(track.headers.get('content-type'), /^text\/vtt/);
+  assert.match(await track.text(), /Ready\./);
   assert.equal((await act('export')).status, 500);
-  assert.equal(await (await fetch(url + published.url)).text(), 'export 1');
+  assert.equal(await (await fetch(url + captioned.url)).text(), 'export 3');
+  assert.equal((await fetch(url + captioned.captionsUrl)).status, 200);
 });
 const realManim = process.env.VIDEO_STUDIO_TEST_HOOK_WORKER === '1';
 test('scene visual previews keep their source revision and reuse unchanged Manim', async (t) => {
@@ -290,7 +309,7 @@ test('scene visual previews keep their source revision and reuse unchanged Manim
 test('New video takes pasted content through script approval and an editable scene plan', { skip: !chrome }, async (t) => {
   const web = '<output></output><div id="overlay" style="position:absolute;left:170px;top:310px;width:20px;height:20px"></div>' +
     '<script>window.drawFrame = (frame) => { document.querySelector("output").textContent = frame;' +
-    'document.querySelector("#overlay").style.background = frame === 14 ? "#00ff00" : "#ff00ff"; };</script>';
+    'document.querySelector("#overlay").style.background = frame === 15 ? "#00ff00" : "#ff00ff"; };</script>';
   const url = await serve(t, async (stage, draft) => {
     if (stage === 'research') return { direction: 'Use a concrete example.',
       sources: [{ url: 'https://example.com/source', title: 'Example source' }] };
@@ -389,6 +408,10 @@ test('New video takes pasted content through script approval and an editable sce
   const exportButton = page.getByRole('button', { name: 'Export draft MP4' });
   assert.equal(await exportButton.isDisabled(), true);
   await page.getByText('Scene 2 needs a current visual preview.').waitFor();
+  const firstScene = page.getByRole('group', { name: 'Scene 1' });
+  await firstScene.getByLabel('Estimated seconds').fill('1.01');
+  await firstScene.getByRole('button', { name: 'Save scene 1' }).click();
+  await page.getByText('Scene 1 saved.').waitFor();
   await page.getByLabel('Live web HTML').first().fill(web);
   await page.getByRole('button', { name: 'Save visual source' }).first().click();
   await page.getByText('Visual source saved.').waitFor();
@@ -400,8 +423,23 @@ test('New video takes pasted content through script approval and an editable sce
   await page.getByText('Visual source saved.').waitFor();
   await page.getByRole('button', { name: 'Render scene preview' }).nth(1).click();
   await page.getByText('Scene preview ready.').waitFor();
-  await page.getByLabel('Preview frame').first().fill('14');
-  await live.getByText('14', { exact: true }).waitFor();
+  const firstCaptions = page.locator('details').filter({ has: page.getByText('Scene 1 captions', { exact: true }) });
+  const secondCaptions = page.locator('details').filter({ has: page.getByText('Scene 2 captions', { exact: true }) });
+  await firstCaptions.locator('summary').click();
+  await firstCaptions.getByRole('button', { name: 'Start from narration' }).click();
+  await firstCaptions.getByRole('button', { name: 'Split cue' }).click();
+  await firstCaptions.getByRole('group', { name: 'Cue 2' }).getByLabel('End (ms)').fill('1066');
+  await firstCaptions.getByRole('button', { name: 'Save captions' }).click();
+  await page.getByText('Scene 1 captions saved.').waitFor();
+  await secondCaptions.locator('summary').click();
+  await secondCaptions.getByRole('button', { name: 'Start from narration' }).click();
+  await secondCaptions.getByRole('button', { name: 'Add cue' }).click();
+  await secondCaptions.getByRole('group', { name: 'Cue 2' }).getByRole('button', { name: 'Remove cue' }).click();
+  await secondCaptions.getByLabel('Caption text').fill('Explain <it> & why.');
+  await secondCaptions.getByRole('button', { name: 'Save captions' }).click();
+  await page.getByText('Scene 2 captions saved.').waitFor();
+  await page.getByLabel('Preview frame').first().fill('15');
+  await live.getByText('15', { exact: true }).waitFor();
   const previewColors = [];
   for (const stage of await page.locator('.scene-preview-stage').all()) {
     const screenshot = await stage.screenshot();
@@ -426,14 +464,28 @@ test('New video takes pasted content through script approval and an editable sce
   const mp4 = new URL(await link.getAttribute('href'), url).href;
   const exported = page.getByLabel('Exported draft video');
   await exported.evaluate(async (video) => { await video.play(); video.pause(); });
-  assert.ok(Math.abs(await exported.evaluate((video) => video.duration) - 38 / 15) < 0.000001);
+  assert.ok(Math.abs(await exported.evaluate((video) => video.duration) - 39 / 15) < 0.000001);
+  const captionsPath = await page.getByRole('link', { name: 'Download captions' }).getAttribute('href');
+  const vtt = await (await page.request.get(new URL(captionsPath, url).href)).text();
+  assert.match(vtt, /00:00:01\.067 --> 00:00:02\.067\nExplain &lt;it&gt; &amp; why\./);
+  await exported.evaluate((video) => {
+    video.textTracks[0].mode = 'showing';
+    video.currentTime = 1.05;
+  });
+  await page.waitForFunction(() => document.querySelector('video[aria-label="Exported draft video"]')
+    .textTracks[0].activeCues?.[0]?.text === 'result.');
+  await exported.evaluate((video) => { video.currentTime = 1.08; });
+  await page.waitForFunction(() => document.querySelector('video[aria-label="Exported draft video"]')
+    .textTracks[0].activeCues?.[0]?.getCueAsHTML().textContent === 'Explain <it> & why.');
+  await exported.evaluate((video) => { video.textTracks[0].mode = 'disabled'; });
+  assert.equal(await exported.evaluate((video) => video.textTracks[0].mode), 'disabled');
   const [ffmpeg, ffprobe] = await findFFmpeg(process.cwd());
   const { stdout: metadata } = await run(ffprobe, ['-v', 'error', '-select_streams', 'v:0',
     '-show_entries', 'stream=width,height,avg_frame_rate,nb_frames', '-of', 'json', mp4]);
-  assert.deepEqual(JSON.parse(metadata).streams, [{ width: 360, height: 640, avg_frame_rate: '15/1', nb_frames: '38' }]);
+  assert.deepEqual(JSON.parse(metadata).streams, [{ width: 360, height: 640, avg_frame_rate: '15/1', nb_frames: '39' }]);
   async function pixels(x, y) {
     const { stdout } = await run(ffmpeg, ['-v', 'error', '-i', mp4, '-vf',
-      `select=eq(n\\,14)+eq(n\\,15),crop=2:2:${x}:${y},format=rgb24`, '-an',
+      `select=eq(n\\,15)+eq(n\\,16),crop=2:2:${x}:${y},format=rgb24`, '-an',
       '-fps_mode', 'passthrough', '-threads:v', '1', '-f', 'rawvideo', 'pipe:1'],
     { encoding: 'buffer' });
     assert.equal(stdout.length, 24);
@@ -462,4 +514,12 @@ test('New video takes pasted content through script approval and an editable sce
   }
   assert.ok(Math.abs(crossings(2400) - 88) < 6);
   assert.ok(Math.abs(crossings(10400) - 176) < 6);
+  await page.reload();
+  await firstCaptions.locator('summary').click();
+  assert.equal(await firstCaptions.getByRole('group', { name: 'Cue 2' }).getByLabel('End (ms)').inputValue(), '1066');
+  await firstScene.getByLabel('Estimated seconds').fill('0.5');
+  await firstScene.getByRole('button', { name: 'Save scene 1' }).click();
+  await page.getByText(/Scene 1 captions: Cue 2 ends after the scene/).waitFor();
+  assert.equal(await exportButton.isDisabled(), true);
+  assert.equal((await page.request.get(new URL(captionsPath, url).href)).status(), 200);
 });

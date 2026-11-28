@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { ProjectError } from './editor-project.mjs';
 import { pcmWaveDuration } from './draft-speech.mjs';
-import { draftExportIssues, draftFps, sceneFrameCount } from '../editor/draft-export-state.mjs';
+import { captionIssue, draftExportIssues, draftFps, sceneFrameCount } from '../editor/draft-export-state.mjs';
 
 function text(value, label, max, required = true) {
   if (typeof value !== 'string' || value.length > max || (required && !value.trim())) {
@@ -117,9 +117,13 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
     return next;
   }
 
-  async function exportFile(id, bundle) {
+  async function exportFile(id, bundle, extension) {
     const draft = await load(id);
     if (draft.export?.id !== bundle) throw new ProjectError(404, 'Draft export not found.');
+    if (draft.export.captionsUrl) {
+      return join(exportDirectory(id), bundle, extension === 'vtt' ? 'captions.vtt' : 'draft.mp4');
+    }
+    if (extension !== 'mp4') throw new ProjectError(404, 'This draft export has no captions.');
     return join(exportDirectory(id), `${bundle}.mp4`);
   }
 
@@ -129,24 +133,31 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
     const directory = exportDirectory(draft.id);
     await mkdir(directory, { recursive: true });
     const staging = await mkdtemp(join(directory, '.capture-'));
-    const output = join(staging, 'draft.mp4');
+    const hasCaptions = draft.scenes.some(({ captions }) => captions?.length);
+    const ready = join(staging, 'ready');
+    const output = join(ready, 'draft.mp4');
+    const captionsOutput = hasCaptions ? join(ready, 'captions.vtt') : undefined;
     const bundle = randomUUID();
-    const destination = join(directory, `${bundle}.mp4`);
+    const destination = join(directory, hasCaptions ? bundle : `${bundle}.mp4`);
     try {
-      await buildExport({ draft, origin, output, staging, narrationDirectory: takeDirectory(draft) });
-      const video = await stat(output).catch((error) => {
-        if (error.code !== 'ENOENT') throw error;
-      });
-      if (!video?.isFile() || !video.size) throw new ProjectError(422, 'Draft export did not produce a video.');
+      await mkdir(ready);
+      await buildExport({ draft, origin, output, captionsOutput, staging, narrationDirectory: takeDirectory(draft) });
+      for (const path of [output, captionsOutput].filter(Boolean)) {
+        const file = await stat(path).catch((error) => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (!file?.isFile() || !file.size) throw new ProjectError(422, 'Draft export did not produce the expected files.');
+      }
       return await serialized(async () => {
         checkRevision(await load(draft.id), draft.revision);
-        await rename(output, destination);
+        await rename(hasCaptions ? ready : output, destination);
         try {
+          const base = `/api/video-drafts/${draft.id}/exports/${bundle}`;
           const exported = { id: bundle, revision: draft.revision,
-            url: `/api/video-drafts/${draft.id}/exports/${bundle}.mp4` };
+            url: base + '.mp4', ...(hasCaptions && { captionsUrl: base + '.vtt' }) };
           return await save({ ...draft, export: exported }, draft.revision);
         } catch (error) {
-          await rm(destination, { force: true });
+          await rm(destination, { recursive: hasCaptions, force: true });
           throw error;
         }
       });
@@ -250,6 +261,15 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
           preset, audience, language, approvedScript: draft.approvedScript, scene: selected,
         });
         changes = { scenes: draft.scenes.with(body.index, { ...selected, ...sceneFields(fields) }) };
+        break;
+      }
+      case 'captions': {
+        const scene = Number.isInteger(body.index) && draft.scenes[body.index];
+        if (!scene) throw new ProjectError(404, 'Scene not found.');
+        const issue = captionIssue(scene, body.cues);
+        if (issue) throw new ProjectError(400, issue);
+        const captions = body.cues.map(({ start_ms, end_ms, text }) => ({ start_ms, end_ms, text }));
+        changes = { scenes: draft.scenes.with(body.index, { ...scene, captions }) };
         break;
       }
       case 'visuals':

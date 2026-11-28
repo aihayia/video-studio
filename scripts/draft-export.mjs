@@ -33,7 +33,7 @@ async function captureFrame(page, scene, frame) {
   }
 }
 
-export async function buildDraftExport({ root, draft, origin, output, staging, narrationDirectory }) {
+export async function buildDraftExport({ root, draft, origin, output, captionsOutput, staging, narrationDirectory }) {
   const [python, chrome, [ffmpeg, ffprobe]] = await Promise.all([findPython(root), findChrome(), findFFmpeg(root)]);
   if (!python || !chrome || !ffmpeg || !ffprobe) {
     throw new ProjectError(503, 'Draft export needs the local Python, Chrome, FFmpeg, and FFprobe toolchain.');
@@ -104,9 +104,15 @@ export async function buildDraftExport({ root, draft, origin, output, staging, n
     writeFile(join(staging, 'narration.txt'), draft.approvedScript, 'utf8'),
     writeFile(join(staging, 'storyboard.json'), JSON.stringify({ version: 1, scenes }), 'utf8'),
   ]);
+  const captions = join(staging, 'scene-captions.json');
+  if (captionsOutput) {
+    const cues = Object.fromEntries(draft.scenes.map((scene) => [scene.id, scene.captions ?? []]));
+    await writeFile(captions, JSON.stringify(cues), 'utf8');
+  }
   try {
     const { stdout } = await run(python, ['-B', '-m', 'scripts.assemble_draft_preview', staging,
-      '--profile', profile, '--ffmpeg', ffmpeg, '--ffprobe', ffprobe, '--narration-dir', narrationDirectory], command);
+      '--profile', profile, '--ffmpeg', ffmpeg, '--ffprobe', ffprobe, '--narration-dir', narrationDirectory,
+      ...(captionsOutput ? ['--captions', captions] : [])], command);
     const report = JSON.parse(stdout);
     let start = 0;
     for (const [index, scene] of draft.scenes.entries()) {
@@ -117,7 +123,8 @@ export async function buildDraftExport({ root, draft, origin, output, staging, n
       start += actual.frame_count;
     }
     if (report.frame_count !== start) throw new Error('The assembled draft frame count changed.');
-    await rename(join(renders, 'storyboard-preview-narrated.mp4'), output);
+    if (captionsOutput) await rename(report.captions, captionsOutput);
+    await rename(report.path, output);
   } catch (error) {
     throw new ProjectError(422, (error.stderr?.trim() || error.message).slice(0, 600));
   }

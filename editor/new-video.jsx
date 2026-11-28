@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { SceneVisuals } from './scene-visuals.jsx';
+import { SceneCaptions } from './scene-captions.jsx';
 import { draftExportIssues } from './draft-export-state.mjs';
 
 const endpoint = '/api/video-drafts';
@@ -220,7 +221,7 @@ export function NewVideo() {
           <button disabled={busy || !canNarrate || draft.scenes.every(({ take }) => take)}
             onClick={generateMissing}>Generate missing narration</button>
         </section>}
-        {draft.scenes.map(({ take, visuals, preview, ...scene }, index) => <React.Fragment key={scene.id}>
+        {draft.scenes.map(({ take, visuals, preview, captions, ...scene }, index) => <React.Fragment key={scene.id}>
           <SceneForm key={JSON.stringify(scene)} scene={{ ...scene, take }}
           canNarrate={canNarrate}
           index={index} busy={busy || !approved} onSave={(fields) =>
@@ -232,6 +233,8 @@ export function NewVideo() {
             onGenerate={() => perform('visuals', { index }, 'Generating visual source…', 'Visual source ready for review.')}
             onSave={(sources) => perform('save-visuals', { index, sources }, 'Saving visual source…', 'Visual source saved.')}
             onRender={() => perform('render-visuals', { index }, 'Rendering scene preview…', 'Scene preview ready.')} />
+          <SceneCaptions scene={{ ...scene, take, captions }} index={index} busy={busy || !approved}
+            onSave={(cues) => perform('captions', { index, cues }, 'Saving captions…', `Scene ${index + 1} captions saved.`)} />
         </React.Fragment>)}
         <section className="intake-panel">
           <h2>Draft export</h2>
@@ -241,8 +244,11 @@ export function NewVideo() {
           {draft.export && <div className="draft-export-result">
             <p>{draft.export.revision === draft.revision ? 'Saved revision' : 'Earlier export'} · {draft.export.revision.slice(0, 8)}</p>
             <video key={draft.export.id} aria-label="Exported draft video" controls playsInline
-              preload="metadata" src={draft.export.url} />
+              preload="metadata" src={draft.export.url}>
+              {draft.export.captionsUrl && <track kind="captions" label="Captions" src={draft.export.captionsUrl} />}
+            </video>
             <a href={draft.export.url} download="video-draft.mp4">Download draft MP4</a>
+            {draft.export.captionsUrl && <a href={draft.export.captionsUrl} download="captions.vtt">Download captions</a>}
           </div>}
         </section>
       </>}

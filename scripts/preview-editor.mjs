@@ -344,9 +344,10 @@ export function createPreviewServer({
       const audio = /^\/media\/hook-audio\/([a-f0-9]{32})\/(original|[a-f0-9]{32})\.mp4$/.exec(path);
       const narration = /^\/api\/video-drafts\/([a-f0-9-]{36})\/audio\/([a-f0-9-]{36})\/(scene-scene-[1-9][0-9]*\.wav)$/.exec(path);
       const manim = /^\/api\/video-drafts\/([a-f0-9-]{36})\/manim\/([a-f0-9-]{36})\.webm$/.exec(path);
-      const draftExport = /^\/api\/video-drafts\/([a-f0-9-]{36})\/exports\/([a-f0-9-]{36})\.mp4$/.exec(path);
+      const draftExport = /^\/api\/video-drafts\/([a-f0-9-]{36})\/exports\/([a-f0-9-]{36})\.(mp4|vtt)$/.exec(path);
       if (narration || manim || draftExport) requireLocalEditor(request, 'Open Video Studio locally to play draft media.');
-      const route = draftExport ? [await videoDrafts.exportFile(...draftExport.slice(1)), 'video/mp4']
+      const route = draftExport ? [await videoDrafts.exportFile(...draftExport.slice(1)),
+        draftExport[3] === 'mp4' ? 'video/mp4' : 'text/vtt; charset=utf-8']
         : manim ? [await videoDrafts.manimFile(...manim.slice(1)), 'video/webm']
         : narration ? [await videoDrafts.narrationFile(...narration.slice(1)), 'audio/wav'] : download ? [
         join(mediaDirectory, 'exports', download[1], download[2]),
