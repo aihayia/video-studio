@@ -79,7 +79,7 @@ Build and start the local editor, then select **New video** or open `http://127.
 Choose the **AI provider** and **Model** when creating a draft, or use **AI generation** to change the selection for an existing draft. The saved selection applies to research, narration scripts, scene planning, and visual source generation.
 
 - **Gemini via Antigravity.** Install Antigravity CLI and run `agy` in a terminal to sign in with Google. Start Video Studio under the same user account. The model picker reads the Gemini models available to that account. Use **Refresh models** if availability changes.
-- **OpenAI API.** Set `OPENAI_API_KEY` and `VIDEO_STUDIO_OPENAI_MODEL` in the server environment before starting it. Choose a Responses API model that supports web search and Structured Outputs. The API key stays in the server process.
+- **Codex.** Install the Codex CLI and run `codex login` to sign in with ChatGPT. Start Video Studio under the same user account. Choose a model from the Codex catalog or leave the picker at **Codex default**. Drafts saved with the former OpenAI API option reopen with the Codex default.
 
 Generation sends the relevant draft content to the selected provider. Script approval still happens in the browser.
 

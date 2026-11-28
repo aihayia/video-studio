@@ -73,7 +73,10 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
 
   async function load(id) {
     try {
-      return JSON.parse(await readFile(file(id), 'utf8'));
+      const draft = JSON.parse(await readFile(file(id), 'utf8'));
+      return draft.ai?.provider === 'openai' || !draft.ai
+        ? { ...draft, ai: { provider: 'codex', model: '' } }
+        : draft;
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
       throw new ProjectError(404, 'Video draft not found.');
@@ -94,11 +97,11 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
   }
 
   async function aiSelection(value) {
-    if (!['openai', 'gemini'].includes(value?.provider) || typeof value.model !== 'string') {
+    if (!['codex', 'gemini'].includes(value?.provider) || typeof value.model !== 'string') {
       throw new ProjectError(400, 'Choose an AI provider and model.');
     }
     const { provider, model } = value;
-    if (provider === 'openai' && !model) return { provider, model };
+    if (provider === 'codex' && !model) return { provider, model };
     if (!model || !(await listModels(provider)).some(({ id }) => id === model)) {
       throw new ProjectError(400, 'Choose a model from the available model list.');
     }

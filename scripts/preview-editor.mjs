@@ -187,7 +187,7 @@ export function createPreviewServer({
       if (path === '/api/ai-models' && request.method === 'GET') {
         requireLocalEditor(request, 'Open Video Studio locally to access AI models.');
         const provider = searchParams.get('provider');
-        if (!['openai', 'gemini'].includes(provider)) throw new ProjectError(400, 'Choose a supported AI provider.');
+        if (!['codex', 'gemini'].includes(provider)) throw new ProjectError(400, 'Choose a supported AI provider.');
         json(response, 200, await listAiModels(provider));
         return;
       }

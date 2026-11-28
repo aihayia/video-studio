@@ -153,7 +153,7 @@ export function NewVideo() {
   const approved = draft?.approvedScript != null && script === draft.approvedScript;
   const savedAi = draft?.ai ?? defaultDraftAi;
   const aiPending = ai.provider !== savedAi.provider || ai.model !== savedAi.model;
-  const aiValid = ai.provider === 'openai' || Boolean(ai.model);
+  const aiValid = ai.provider === 'codex' || Boolean(ai.model);
   const canNarrate = approved && Boolean(voices.find(({ id }) => id === draft?.voice)?.available);
   const exportIssues = draft ? draftExportIssues(draft) : [];
   return (

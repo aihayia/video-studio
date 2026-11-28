@@ -1,5 +1,6 @@
 import { ProjectError } from './editor-project.mjs';
 import { generateWithGemini, listGeminiModels } from './antigravity-draft.mjs';
+import { generateWithCodex, listCodexModels } from './codex-draft.mjs';
 
 const string = { type: 'string' };
 const object = (properties) => ({
@@ -22,66 +23,23 @@ const formats = {
 
 export async function listAiModels(provider) {
   if (provider === 'gemini') return listGeminiModels();
-  if (provider !== 'openai') throw new ProjectError(400, 'Choose a supported AI provider.');
-  const model = process.env.VIDEO_STUDIO_OPENAI_MODEL;
-  return model ? [{ id: model, label: model }] : [];
+  if (provider === 'codex') return listCodexModels();
+  throw new ProjectError(400, 'Choose a supported AI provider.');
 }
 
 export async function generateVideoDraft(stage, draft, ai) {
-  if (ai?.provider === 'gemini') {
-    const researchSchema = object({ direction: string, sources: { type: 'array',
-      items: object({ url: string, title: string }) } });
-    const input = stage === 'research' ? prompts[stage] +
-      ' Use live web research. Include only URLs you actually consulted and report when a claim could not be verified.' : prompts[stage];
-    const result = await generateWithGemini(stage, ai.model, input, draft, formats[stage] ?? researchSchema);
-    if (stage !== 'research') return result;
-    if (!Array.isArray(result.sources)) throw new ProjectError(502, 'Antigravity returned invalid research sources.');
-    const sources = new Map(result.sources.filter(({ url }) => /^https?:\/\//i.test(url))
-      .map(({ url, title }) => [url, { url, title: title || url }]));
-    return { direction: result.direction, sources: [...sources.values()] };
-  }
-  const { OPENAI_API_KEY: key, VIDEO_STUDIO_OPENAI_MODEL: configuredModel } = process.env;
-  const model = ai?.model || configuredModel;
-  if (!key || !model) {
-    throw new ProjectError(503, 'Set OPENAI_API_KEY and VIDEO_STUDIO_OPENAI_MODEL on the local server to use AI generation.');
-  }
-  if (ai?.model && ai.model !== configuredModel) {
-    throw new ProjectError(422, 'That OpenAI model is no longer configured. Select the server model again.');
-  }
-  const response = await fetch('https://api.openai.com/v1/responses', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(120_000),
-    body: JSON.stringify({
-      model, store: false, instructions: prompts[stage], input: JSON.stringify(draft),
-      ...(stage === 'research' ? { tools: [{ type: 'web_search' }], tool_choice: 'required' } :
-        { text: { format: { type: 'json_schema', name: stage.replaceAll('-', '_'), strict: true, schema: formats[stage] } } }),
-    }),
-  }).catch(() => {
-    throw new ProjectError(502, 'The AI provider could not be reached. Try again.');
-  });
-  if (!response.ok) throw new ProjectError(502, `The AI provider returned HTTP ${response.status}.`);
-  const result = await response.json();
-  const parts = result.output?.filter((item) => item.type === 'message')
-    .flatMap((item) => item.content).filter((part) => part.type === 'output_text') ?? [];
-  const output = parts.map((part) => part.text).join('\n');
-  if (result.status !== 'completed' || !output.trim()) {
-    throw new ProjectError(502, 'The AI provider did not return a complete draft. Try again.');
-  }
-  if (stage === 'research') {
-    const sources = new Map();
-    for (const part of parts) {
-      for (const citation of part.annotations ?? []) {
-        if (citation.type === 'url_citation' && /^https?:\/\//i.test(citation.url ?? '')) {
-          sources.set(citation.url, { url: citation.url, title: citation.title || citation.url });
-        }
-      }
-    }
-    return { direction: output, sources: [...sources.values()] };
-  }
-  try {
-    return JSON.parse(output);
-  } catch {
-    throw new ProjectError(502, 'The AI provider returned an invalid draft. Try again.');
-  }
+  const gemini = ai?.provider === 'gemini';
+  const provider = gemini ? 'Antigravity' : 'Codex';
+  const generate = gemini ? generateWithGemini : generateWithCodex;
+  const research = stage === 'research';
+  const schema = research ? object({ direction: string, sources: { type: 'array',
+    items: object({ url: string, title: string }) } }) : formats[stage];
+  const instructions = prompts[stage] + (research ?
+    ' Use live web research. Include only URLs you actually consulted and report when a claim could not be verified.' : '');
+  const result = await generate(stage, ai?.model, instructions, draft, schema);
+  if (!research) return result;
+  if (!Array.isArray(result.sources)) throw new ProjectError(502, `${provider} returned invalid research sources.`);
+  const sources = new Map(result.sources.filter(({ url }) => /^https?:\/\//i.test(url))
+    .map(({ url, title }) => [url, { url, title: title || url }]));
+  return { direction: result.direction, sources: [...sources.values()] };
 }

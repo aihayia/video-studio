@@ -9,7 +9,6 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 
 import { createPreviewServer } from '../scripts/preview-editor.mjs';
-import { generateVideoDraft } from '../scripts/video-draft-ai.mjs';
 import { findFFmpeg } from '../scripts/editor-export.mjs';
 
 const run = promisify(execFile);
@@ -136,41 +135,30 @@ test('video drafts generate scenes from the exact approved script and retain edi
   assert.deepEqual(draft.scenes, []);
 });
 
-test('the AI adapter requests research with citations and structured script output', async (t) => {
-  const original = { OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-    VIDEO_STUDIO_OPENAI_MODEL: process.env.VIDEO_STUDIO_OPENAI_MODEL };
-  t.after(() => {
-    for (const [key, value] of Object.entries(original)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+test('legacy AI settings reopen with the signed-in Codex default', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'legacy-video-draft-'));
+  t.after(() => rm(directory, { force: true, recursive: true }));
+  const id = '12345678-1234-1234-1234-123456789012';
+  const legacy = {
+    id, revision: 'saved', ai: { provider: 'openai', model: 'old-model' }, scenes: [], sources: [],
+    script: 'Existing script', content: 'Existing brief',
+  };
+  await writeFile(join(directory, id + '.json'), JSON.stringify(legacy));
+  const url = await serve(t, async (stage, input, selection) => {
+    assert.deepEqual(selection, { provider: 'codex', model: '' });
+    return { script: 'Codex draft.' };
+  }, { videoDraftDirectory: directory, listAiModels: async () => [{ id: 'codex-test', label: 'Codex test' }] });
+  const path = url + '/api/video-drafts/' + id;
+  const reopened = await (await fetch(path)).json();
+  assert.deepEqual(reopened.ai, { provider: 'codex', model: '' });
+  assert.equal(reopened.script, legacy.script);
+  assert.equal((await fetch(url + '/api/ai-models?provider=openai')).status, 400);
+  const generated = await fetch(path + '/script', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision: reopened.revision, direction: '' }),
   });
-  process.env.OPENAI_API_KEY = 'placeholder';
-  process.env.VIDEO_STUDIO_OPENAI_MODEL = 'test-model';
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url, 'https://api.openai.com/v1/responses');
-    const request = JSON.parse(options.body);
-    assert.equal(request.store, false);
-    assert.equal(request.model, 'test-model');
-    assert.deepEqual(JSON.parse(request.input), { content: 'Hash tables' });
-    const part = { type: 'output_text' };
-    if (request.tools) {
-      assert.deepEqual(request.tools, [{ type: 'web_search' }]);
-      part.text = 'Show an example.';
-      part.annotations = [{ type: 'url_citation', url: 'https://example.com/reference', title: 'References' }];
-    } else {
-      assert.equal(request.text.format.type, 'json_schema');
-      assert.deepEqual(request.text.format.schema.required, ['script']);
-      part.text = '{"script":"A draft."}';
-    }
-    return Response.json({ status: 'completed', output: [
-      { type: 'reasoning' }, { type: 'message', content: [part] },
-    ] });
-  });
-  const input = { content: 'Hash tables' };
-  assert.deepEqual(await generateVideoDraft('research', input),
-    { direction: 'Show an example.', sources: [{ url: 'https://example.com/reference', title: 'References' }] });
-  assert.deepEqual(await generateVideoDraft('script', input), { script: 'A draft.' });
+  assert.equal(generated.status, 200, await generated.clone().text());
+  assert.equal((await generated.json()).script, 'Codex draft.');
 });
 
 const chrome = process.env.VIDEO_STUDIO_CHROME;
