@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createProjectStore, ProjectError } from './editor-project.mjs';
 import { exportRevision } from './editor-export.mjs';
 import { hookVideo, readHookSource, renderHook as defaultRenderHook } from './editor-hook.mjs';
+import { audioVideo, prepareAudioVideo, readWave } from './editor-audio.mjs';
 import { normalizeKeyframes } from '../editor/framing.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -17,6 +18,19 @@ const videoName = 'database-index-clean-preview.mp4';
 const captionName = 'database-index-synthetic.vtt';
 const storyboard = join(root, 'docs/planning/tasks/ph02/storyboard/plan.md');
 const profiles = join(root, 'configs/render_profiles/defaults.toml');
+
+function selectedVideo(projectDirectory, originalVideo, { hook, hookAudio }) {
+  if (hookAudio) return audioVideo(projectDirectory, hookAudio, hook);
+  return hook ? hookVideo(projectDirectory, hook) : originalVideo;
+}
+
+function requireLocalEditor(request) {
+  const { host, origin } = request.headers;
+  if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host ?? '') ||
+      (origin && origin !== `http://${host}`)) {
+    throw new ProjectError(403, 'Open the local editor to edit the Hook.');
+  }
+}
 
 async function fileInfo(path) {
   const info = await stat(path).catch((error) => {
@@ -57,7 +71,8 @@ async function pilot(mediaDirectory, projectDirectory, store) {
   };
   const saved = await store.load(video?.size && sourceSubtitles.length ? seed : null);
   const project = saved?.project ?? seed;
-  const activeVideo = project.hook ? await fileInfo(hookVideo(projectDirectory, project.hook)) : video;
+  const activeVideo = project.hook || project.hookAudio
+    ? await fileInfo(selectedVideo(projectDirectory, join(mediaDirectory, videoName), project)) : video;
   let frameCount = 0;
   const scenes = project.scenes.map(({ name, startFrame, endFrame, inFrame = startFrame, outFrame = endFrame, keyframes }) => {
     const timelineStart = frameCount;
@@ -68,7 +83,9 @@ async function pilot(mediaDirectory, projectDirectory, store) {
   });
   return {
     available: Boolean(activeVideo?.size && saved), missingVideo: !activeVideo?.size, width, height, fps,
-    videoSource: project.hook ? `/media/hook/${project.hook}.mp4` : '/media/video',
+    videoSource: project.hookAudio ? `/media/hook-audio/${project.hookAudio}/${project.hook ?? 'original'}.mp4`
+      : project.hook ? `/media/hook/${project.hook}.mp4` : '/media/video',
+    hookAudioReplacement: Boolean(project.hookAudio),
     frameCount, duration: frameCount / fps, sourceDuration: project.scenes.at(-1).endFrame / fps,
     scenes, subtitles: project.subtitles, revision: saved?.revision ?? null,
   };
@@ -116,6 +133,12 @@ export function createPreviewServer({
   let rendering = false;
   const originalVideo = join(mediaDirectory, videoName);
   const loadPilot = () => pilot(mediaDirectory, projectDirectory, store);
+  async function prepareCombination(take, hook, wave) {
+    if (!take) return;
+    const output = audioVideo(projectDirectory, take, hook);
+    if (!wave && (await fileInfo(output))?.size) return;
+    await prepareAudioVideo({ root, output, wave, picture: selectedVideo(projectDirectory, originalVideo, { hook }) });
+  }
   const routes = new Map([
     ['/', [join(editorBuild, 'index.html'), 'text/html; charset=utf-8']],
     ['/media/video', [join(mediaDirectory, videoName), 'video/mp4']],
@@ -123,6 +146,33 @@ export function createPreviewServer({
   return createServer(async (request, response) => {
     try {
       const path = new URL(request.url, 'http://127.0.0.1').pathname;
+      if (path === '/pilot/hook-audio' && ['PUT', 'DELETE'].includes(request.method)) {
+        requireLocalEditor(request);
+        const snapshot = await store.load();
+        if (!snapshot || request.headers['if-match'] !== `"${snapshot.revision}"`) {
+          throw new ProjectError(409, 'The project changed. Reload before saving Hook narration.');
+        }
+        const take = request.method === 'PUT' ? randomUUID().replaceAll('-', '') : undefined;
+        if (take) {
+          const wave = await readWave(request);
+          const { hook } = snapshot.project;
+          const output = audioVideo(projectDirectory, take, hook);
+          const directory = dirname(output);
+          try {
+            await prepareCombination(take, hook, wave);
+            await store.replaceHookAudio(snapshot.revision, take);
+          } catch (error) {
+            await rm(output, { force: true });
+            await rm(join(directory, 'take.wav'), { force: true });
+            await rmdir(directory).catch((failure) => { if (failure.code !== 'ENOENT') throw failure; });
+            throw error;
+          }
+        } else {
+          await store.replaceHookAudio(snapshot.revision, undefined);
+        }
+        json(response, 200, await loadPilot());
+        return;
+      }
       if (path === '/pilot/hook' && request.method === 'GET') {
         const snapshot = await store.load();
         const hook = snapshot?.project.hook;
@@ -131,17 +181,14 @@ export function createPreviewServer({
         return;
       }
       if (path === '/pilot/hook' && request.method === 'PUT') {
-        const { host, origin } = request.headers;
-        if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host ?? '') ||
-            (origin && origin !== `http://${host}`)) {
-          throw new ProjectError(403, 'Open the local editor to render or restore the Hook.');
-        }
+        requireLocalEditor(request);
         const { source, expectedRevision } = (await readJson(request)) ?? {};
         const snapshot = await store.load();
         if (!snapshot || expectedRevision !== snapshot.revision) {
           throw new ProjectError(409, 'The project changed. Reload before rendering or restoring the Hook.');
         }
         if (source === null) {
+          await prepareCombination(snapshot.project.hookAudio);
           await store.replaceHook(expectedRevision, undefined);
           json(response, 200, await loadPilot());
           return;
@@ -160,6 +207,7 @@ export function createPreviewServer({
           await mkdir(directory, { recursive: true });
           await renderHook({ root, cleanVideo: originalVideo, source, output });
           await writeFile(join(directory, 'source.py'), source, 'utf8');
+          await prepareCombination(snapshot.project.hookAudio, id);
           await store.replaceHook(expectedRevision, id);
           published = true;
           json(response, 200, await loadPilot());
@@ -167,6 +215,9 @@ export function createPreviewServer({
           rendering = false;
           await rm(join(directory, 'hook.mp4'), { force: true });
           if (!published) {
+            if (snapshot.project.hookAudio) {
+              await rm(audioVideo(projectDirectory, snapshot.project.hookAudio, id), { force: true });
+            }
             await rm(output, { force: true });
             await rm(join(directory, 'source.py'), { force: true });
             await rmdir(directory).catch((error) => { if (error.code !== 'ENOENT') throw error; });
@@ -181,10 +232,10 @@ export function createPreviewServer({
         if (data?.revision !== snapshot.revision) {
           throw new ProjectError(409, 'The saved revision changed. Reload the project before exporting.');
         }
-        const cleanVideo = snapshot.project.hook ? hookVideo(projectDirectory, snapshot.project.hook) : originalVideo;
+        const cleanVideo = selectedVideo(projectDirectory, originalVideo, snapshot.project);
         if (!(await fileInfo(cleanVideo).catch(() => {
           throw new ProjectError(422, `${videoName} is unreadable`);
-        }))) throw new ProjectError(404, `${videoName} is missing`);
+        }))) throw new ProjectError(404, snapshot.project.hookAudio ? 'Saved Hook narration media is missing.' : `${videoName} is missing`);
         if (exporting) throw new ProjectError(409, 'An export is already running.');
         exporting = true;
         try {
@@ -226,13 +277,15 @@ export function createPreviewServer({
       const download = /^\/exports\/([a-f0-9]{12}-[a-f0-9]{8})\/(database-index\.(mp4|vtt))$/.exec(path);
       const asset = /^\/assets\/(index-[a-zA-Z0-9_-]+\.(js|css))$/.exec(path);
       const hook = /^\/media\/hook\/([a-f0-9]{32})\.mp4$/.exec(path);
+      const audio = /^\/media\/hook-audio\/([a-f0-9]{32})\/(original|[a-f0-9]{32})\.mp4$/.exec(path);
       const route = download ? [
         join(mediaDirectory, 'exports', download[1], download[2]),
         download[3] === 'mp4' ? 'video/mp4' : 'text/vtt; charset=utf-8',
       ] : asset ? [
         join(editorBuild, 'assets', asset[1]),
         asset[2] === 'js' ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8',
-      ] : hook ? [hookVideo(projectDirectory, hook[1]), 'video/mp4'] : routes.get(path);
+      ] : hook ? [hookVideo(projectDirectory, hook[1]), 'video/mp4']
+        : audio ? [audioVideo(projectDirectory, audio[1], audio[2]), 'video/mp4'] : routes.get(path);
       const info = route && await fileInfo(route[0]);
       if (!info) {
         if (path === '/') {

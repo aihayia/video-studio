@@ -14,6 +14,16 @@
 | [PH05-T08 — Edit and render the native Hook scene](native-source-editing/plan.md) | PH05-T05 | Edit the Hook's Manim source, render only that scene, and verify the same successful artifact in preview and export. | Complete for the Database Index pilot |
 | [PH05-T09 — Validate the saved project before export](export-validation/plan.md) | PH05-T05 | Show actionable input errors in the editor before starting caption capture or video encoding. | Complete for the Database Index pilot |
 | [PH05-T10 — Migrate the local editor to React](react-editor/plan.md) | PH05-T09 | Build the React editor and verify the existing browser workflow through the local server. | Complete |
+| [PH05-T11 — Replace the Hook narration](hook-audio-replacement/plan.md) | PH05-T05, PH05-T08, PH05-T10 | Save and reopen a replacement take, verify matching preview and MP4 audio, and preserve the next scene's start frame. | Complete for the Database Index pilot |
+| [PH05-T12 — Start a project from an existing script](existing-script-intake/plan.md) | PH03-T03 | Preserve supplied narration, review a proposed scene breakdown, and revise one scene independently. | Complete |
+| [PH05-T13 — Start a draft from an article](article-intake/plan.md) | PH05-T12 | Keep the source article alongside a drafted narration and review the scene breakdown. | Complete |
+| [PH05-T14 — Start a draft from a Word document](document-intake/plan.md) | PH05-T13 | Extract reviewable body text and keep the original document with the narration draft. | Complete |
+| [PH05-T15 — Start a draft from a programming topic](topic-intake/plan.md) | PH05-T12 | Research a topic, review the proposed narration and scenes, and keep the topic and research notes with the draft. | Complete |
+| [PH05-T16 — Render one scene from a draft](selective-scene-render/plan.md) | PH05-T12, PH01 Manim adapter | Render a named storyboard scene using its local Manim source and inspect the resulting MP4. | Complete |
+| [PH05-T17 — Assemble a storyboard preview](assemble-draft-preview/plan.md) | PH05-T16 | Join scene renders in storyboard order into a frame-accurate preview MP4. | Complete |
+| [PH05-T18 — Add narration to a storyboard preview](narrated-draft-preview/plan.md) | PH05-T17 | Play a recorded take at each scene's start and preserve the assembled picture cuts. | Complete |
+| [PH05-T19 — Add captions to a narrated preview](draft-preview-captions/plan.md) | PH05-T18 | Place captions on the assembled timeline and publish a matching MP4 and WebVTT. | Complete |
+| [PH05-T20 — Review a draft in the local frontend](browser-draft-preview/plan.md) | PH05-T10, PH05-T19 | Play and seek a draft preview and toggle its caption track in the browser. | Proposed |
 
 ## Run the local editor
 
@@ -39,7 +49,106 @@ Open the **Hook** scene in the timeline. The worker renders without network acce
 
 1. Open the pilot in the [React editor](react-editor/plan.md) to play, scrub, and step through frames. Complete.
 2. Introduce the revision-checked project contract with [subtitle editing](subtitle-editing/plan.md). Complete. Other timeline, layer, audio, and native source edits follow.
-3. [Validate the saved pilot project and media](export-validation/plan.md), then export the revision through the [CLI](saved-export/plan.md) or [editor](browser-export/plan.md). Complete for the Database Index pilot. Selective rendering and the four pre-production inputs are planned.
+3. [Validate the saved pilot project and media](export-validation/plan.md), then export the revision through the [CLI](saved-export/plan.md) or [editor](browser-export/plan.md). Complete for the Database Index pilot. For pre-production drafts, the CLI also supports [rendering a single scene](selective-scene-render/plan.md).
 4. [Trim scenes](scene-trimming/plan.md) by saving the first retained source frame and the first excluded source frame. The preview and export close the resulting gaps, and the MP4 and WebVTT use the edited timeline. Complete for the Database Index pilot.
 5. [Animate picture position and scale](picture-keyframes/plan.md) using the existing pilot video as the picture layer. Preview and export evaluate the saved keyframes at source frames, so trims preserve framing on retained footage. Complete for the Database Index pilot.
 6. [Edit and render the native Hook scene](native-source-editing/plan.md) and replace its picture in the saved timeline after a successful render. Preview and export use the same saved replacement, and Restore original Hook selects the original picture. Complete for the Database Index pilot.
+7. [Replace the Hook narration](hook-audio-replacement/plan.md) with a local PCM WAV of up to five seconds. Preview and export use the saved take within the existing scene boundaries. Restore original narration independently of the Hook picture. Complete for the Database Index pilot.
+
+## Start a draft from an existing script
+
+Ask Codex to draft a scene proposal for your UTF-8 narration script using the [scene format](existing-script-intake/plan.md#scene-proposal-format). Run from the repository root and choose a new destination directory under an existing parent.
+
+```powershell
+python -m scripts.script_intake init narration.txt proposal.json draft
+python -m scripts.script_intake review draft
+```
+
+To revise a scene's visual intent, edit its `visual_intent` in `draft/storyboard.json` and rerun `python -m scripts.script_intake validate draft`.
+
+## Start a draft from an article
+
+Give Codex a local UTF-8 article and ask it to draft narration and a scene proposal. Review the adapted narration, then initialize the draft with both files.
+
+```powershell
+python -m scripts.script_intake init narration.txt proposal.json draft --article article.txt
+python -m scripts.script_intake review draft
+```
+
+The original article is saved as `draft/source-article.txt`. Scene offsets refer to `draft/narration.txt`.
+
+## Start a draft from a Word document
+
+Read the main body text of a local `.docx` before preparing narration.
+
+```powershell
+python -m scripts.script_intake extract-document source.docx
+```
+
+After reviewing Codex's adapted narration and scene proposal, initialize and review the draft.
+
+```powershell
+python -m scripts.script_intake init narration.txt proposal.json draft --document source.docx
+python -m scripts.script_intake review draft
+```
+
+The draft keeps the original document as `source-document.docx` and its body text as `source-document.txt`. Scene offsets refer to the reviewed narration.
+
+## Start a draft from a programming topic
+
+Give Codex a programming question. Ask it to research the claims, check a worked example, and prepare `notes.md`, narration, and a scene proposal for review.
+
+```powershell
+python -m scripts.script_intake init narration.txt proposal.json draft --topic "How does a hash table resolve collisions?" --research-notes notes.md
+python -m scripts.script_intake review draft
+```
+
+The draft keeps the topic as `source-topic.txt` and the UTF-8 research notes as `research-notes.md`.
+
+## Render one scene from a draft
+
+Use a scene ID from the draft's `storyboard.json`, a trusted local Manim source file, and its scene class.
+
+```powershell
+python -m scripts.render_draft_scene draft opening opening.py Opening
+```
+
+The default output is `draft/renders/draft_portrait/scene-opening.mp4`. Use `--profile preview_portrait` or `--profile production_portrait` for a larger render. If FFprobe is outside your PATH, pass `--ffprobe` with the executable path or set `VIDEO_STUDIO_FFPROBE`. The command reports the MP4 path, dimensions, frame rate, and actual duration.
+
+## Assemble a storyboard preview
+
+Render each scene using the same portrait profile, then assemble the picture preview in storyboard order.
+
+```powershell
+python -m scripts.assemble_draft_preview draft
+```
+
+The default output is `draft/renders/draft_portrait/storyboard-preview.mp4`. The command reports the frame count, duration, and each scene's first output frame. Use `--profile` to select another portrait profile. Use `--ffmpeg` and `--ffprobe` or their `VIDEO_STUDIO_FFMPEG` and `VIDEO_STUDIO_FFPROBE` environment variables if the tools are outside PATH.
+
+## Add narration to a storyboard preview
+
+Place one PCM WAV per scene in a take directory. Name each file `scene-<id>.wav` using its storyboard scene ID.
+
+```powershell
+python -m scripts.assemble_draft_preview draft --narration-dir takes
+```
+
+The output is `draft/renders/draft_portrait/storyboard-preview-narrated.mp4` by default. Short takes are padded with silence to the next cut. A take longer than its rendered scene is rejected.
+
+## Add captions to a narrated preview
+
+Save a UTF-8 JSON file keyed by storyboard scene ID. Use integer milliseconds relative to that scene's start. For a scene named `opening`, an example is:
+
+```json
+{
+  "opening": [
+    {"start_ms": 0, "end_ms": 900, "text": "Here is the first example."}
+  ]
+}
+```
+
+```powershell
+python -m scripts.assemble_draft_preview draft --narration-dir takes --captions cues.json
+```
+
+The command reports the narrated MP4 and `captions.vtt` paths in a new preview folder under the selected portrait profile. Open the MP4 in a player that supports external WebVTT captions and load the reported VTT file.

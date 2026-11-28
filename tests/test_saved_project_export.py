@@ -8,6 +8,23 @@ from scripts.render_pilot_captions import load_saved_project, vtt_text
 
 
 class SavedExportTests(unittest.TestCase):
+    def test_hook_narration_reference_is_optional_and_validated(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'editor_project.json'
+            project = {
+                'schemaVersion': 1, 'projectId': 'database-index', 'profileId': 'production_portrait',
+                'scenes': [{'startFrame': 0, 'endFrame': 2700}], 'subtitles': [],
+            }
+            path.write_text(json.dumps(project), encoding='utf-8')
+            self.assertIsNone(load_saved_project(path, 30).hook_audio)
+            project['hookAudio'] = '1' * 32
+            path.write_text(json.dumps(project), encoding='utf-8')
+            self.assertEqual(load_saved_project(path, 30).hook_audio, '1' * 32)
+            project['hookAudio'] = '../take'
+            path.write_text(json.dumps(project), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'invalid Hook audio reference'):
+                load_saved_project(path, 30)
+
     def test_trim_clips_cues_and_closes_the_gap(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'editor_project.json'

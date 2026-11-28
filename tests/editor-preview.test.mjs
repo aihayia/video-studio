@@ -74,6 +74,147 @@ test('subtitle revisions round-trip and reject stale or invalid edits', async (t
 
 const chrome = process.env.VIDEO_STUDIO_CHROME;
 
+function wavTone(seconds) {
+  const wav = Buffer.alloc(44 + 16000 * seconds);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(wav.length - 44, 40);
+  for (let sample = 0; sample < 8000 * seconds; sample++) {
+    wav.writeInt16LE(Math.round(12000 * Math.sin(2 * Math.PI * 440 * sample / 8000)), 44 + sample * 2);
+  }
+  return wav;
+}
+
+test('Hook narration saves a fixed-duration take and restores the original', async (t) => {
+  const mediaDirectory = await mkdtemp(join(tmpdir(), 'video-audio-padding-'));
+  t.after(() => rm(mediaDirectory, { recursive: true, force: true }));
+  const video = 'database-index-clean-preview.mp4';
+  const captions = 'database-index-synthetic.vtt';
+  await copyFile(join(pilotMediaDirectory, captions), join(mediaDirectory, captions));
+  // Exercise decoded AAC overhang even with FFmpeg versions that trim packet padding.
+  await run(await localFFmpeg(), ['-v', 'error', '-i', join(pilotMediaDirectory, video),
+    '-c:v', 'copy', '-af', 'apad=pad_len=512', '-c:a', 'aac', join(mediaDirectory, video)]);
+  const url = await serve(t, { mediaDirectory, renderHook: ({ cleanVideo, output }) => copyFile(cleanVideo, output) });
+  const load = async () => (await fetch(`${url}/pilot`)).json();
+  const save = (revision, body) => fetch(`${url}/pilot/hook-audio`, {
+    method: body ? 'PUT' : 'DELETE',
+    headers: { 'Content-Type': 'audio/wav', 'If-Match': `"${revision}"` }, body,
+  });
+  const picture = (expectedRevision, source) => fetch(`${url}/pilot/hook`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedRevision, source }),
+  });
+  const initial = await load();
+  assert.equal((await save(initial.revision, Buffer.from('bad audio'))).status, 422);
+  const tooLong = await save(initial.revision, wavTone(6));
+  assert.equal(tooLong.status, 422);
+  assert.match((await tooLong.json()).error, /at most 5 seconds/);
+  assert.equal((await load()).revision, initial.revision);
+  const response = await save(initial.revision, wavTone(1));
+  assert.equal(response.status, 200, await response.clone().text());
+  const edited = await load();
+  assert.equal(edited.hookAudioReplacement, true);
+  assert.notEqual(edited.revision, initial.revision);
+  assert.deepEqual(edited.scenes, initial.scenes);
+  assert.deepEqual(edited.subtitles, initial.subtitles);
+  assert.equal((await fetch(url + edited.videoSource, { method: 'HEAD' })).status, 200);
+  assert.equal((await save(initial.revision)).status, 409);
+  assert.equal((await picture(edited.revision, '# use fixture picture')).status, 200);
+  const combined = await load();
+  assert.notEqual(combined.videoSource, edited.videoSource);
+  assert.equal((await fetch(url + combined.videoSource, { method: 'HEAD' })).status, 200);
+  assert.equal((await save(combined.revision)).status, 200);
+  const pictureOnly = await load();
+  assert.match(pictureOnly.videoSource, /^\/media\/hook\//);
+  assert.equal((await save(pictureOnly.revision, wavTone(1))).status, 200);
+  assert.equal((await picture((await load()).revision, null)).status, 200);
+  const audioOnly = await load();
+  assert.equal(audioOnly.hookAudioReplacement, true);
+  assert.match(audioOnly.videoSource, /\/original\.mp4$/);
+  assert.equal((await fetch(url + audioOnly.videoSource, { method: 'HEAD' })).status, 200);
+  assert.equal((await save(audioOnly.revision)).status, 200);
+  assert.equal((await load()).videoSource, initial.videoSource);
+});
+
+test('Hook narration agrees in browser preview and trimmed browser and CLI exports', { skip: !chrome }, async (t) => {
+  const mediaDirectory = await mkdtemp(join(tmpdir(), 'video-audio-export-'));
+  const projectDirectory = join(mediaDirectory, 'project');
+  t.after(() => rm(mediaDirectory, { recursive: true, force: true }));
+  for (const file of ['database-index-clean-preview.mp4', 'database-index-synthetic.vtt']) {
+    await copyFile(join(pilotMediaDirectory, file), join(mediaDirectory, file));
+  }
+  const url = await serve(t, { mediaDirectory, projectDirectory });
+  const browser = await chromium.launch({ executablePath: chrome });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(url);
+  const openHook = () => page.getByRole('button', { name: 'Hook', exact: true }).click();
+  await openHook();
+  await page.getByLabel(/WAV recording/).setInputFiles({ name: 'take.wav', mimeType: 'audio/wav', buffer: wavTone(1) });
+  const savedAudio = page.waitForResponse((response) => response.url().endsWith('/pilot/hook-audio'));
+  await page.getByRole('button', { name: 'Save narration' }).click();
+  const saved = await savedAudio;
+  assert.equal(saved.status(), 200, await saved.text());
+  await page.getByText('Hook narration saved', { exact: true }).waitFor();
+  await page.reload();
+  await openHook();
+  await page.getByRole('button', { name: 'Restore original narration' }).waitFor();
+  await page.getByLabel('First source frame').fill('15');
+  await page.getByRole('button', { name: 'Save trim' }).click();
+  await page.getByText('Trim saved', { exact: true }).waitFor();
+  const project = await (await fetch(`${url}/pilot`)).json();
+  assert.equal(project.scenes[1].timelineStart, 135);
+  const preview = await page.locator('video').evaluate((video) => video.currentSrc);
+  assert.equal(preview, url + project.videoSource);
+  const exported = page.waitForResponse((response) => response.url().endsWith('/pilot/export'), { timeout: 180_000 });
+  await page.getByRole('button', { name: 'Export MP4' }).click();
+  const result = await exported;
+  assert.equal(result.status(), 201, await result.text());
+  const download = page.getByRole('link', { name: 'Download MP4' });
+  await download.waitFor({ timeout: 180_000 });
+  const browserExport = new URL(await download.getAttribute('href'), url).href;
+  const ffmpeg = await localFFmpeg();
+  const ffprobe = process.env.VIDEO_STUDIO_FFPROBE ?? ffmpeg.replace(/ffmpeg\.exe$/, 'ffprobe.exe');
+  const python = process.env.VIDEO_STUDIO_PYTHON ?? resolve('.local-render/venv/Scripts/python.exe');
+  const { stdout } = await run(python, [
+    '-B', '-m', 'scripts.render_pilot_captions', '--chrome', chrome, '--ffmpeg', ffmpeg, '--ffprobe', ffprobe,
+    '--saved-project', join(projectDirectory, 'editor_project.json'), '--expect-revision', project.revision,
+    '--output-directory', mediaDirectory, '--json-result',
+  ], { timeout: 180_000 });
+  const cliExport = join(mediaDirectory, 'exports', JSON.parse(stdout).bundle, 'database-index.mp4');
+  async function samples(file, seconds) {
+    const first = Math.round(seconds * 8000);
+    const { stdout: pcm } = await run(ffmpeg, ['-v', 'error', '-i', file, '-vn', '-ac', '1',
+      '-af', `aresample=8000,atrim=start_sample=${first}:end_sample=${first + 1600}`,
+      '-f', 's16le', 'pipe:1'], { encoding: 'buffer' });
+    assert.equal(pcm.length, 3200);
+    return Array.from({ length: 1600 }, (_, index) => pcm.readInt16LE(index * 2));
+  }
+  const rms = (values) => Math.sqrt(values.reduce((sum, sample) => sum + sample ** 2, 0) / values.length);
+  const original = join(mediaDirectory, 'database-index-clean-preview.mp4');
+  const narration = await samples(original, 6);
+  assert(rms(narration) > 100);
+  for (const [label, file, offset] of [
+    ['preview', preview, 0], ['browser export', browserExport, 0.5], ['CLI export', cliExport, 0.5],
+  ]) {
+    const tone = await samples(file, 0.6 - offset);
+    assert(rms(tone) > 5000);
+    assert(rms(await samples(file, 2 - offset)) < 30);
+    const later = await samples(file, 6 - offset);
+    const relativeError = rms(later.map((sample, index) => sample - narration[index])) / rms(narration);
+    assert(relativeError < 0.12, `${label} later narration relative error: ${relativeError}`);
+  }
+});
+
 test('Hook renders publish only against the requested revision and can be restored', async (t) => {
   let finishRender;
   let renderStarted;
