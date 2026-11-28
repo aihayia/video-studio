@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "build": "vite build editor",
-    "test:editor": "npm run build && node --test tests/editor-preview.test.mjs"
+    "test:editor": "npm run build && node --test tests/editor-preview.test.mjs tests/video-draft.test.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

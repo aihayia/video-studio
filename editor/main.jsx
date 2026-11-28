@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Captions, ExportResult, FramingForm, HookAudioForm, HookForm, Preview, SubtitleForm, Timeline, TrimForm } from './panels.jsx';
 import { framingAt, normalizeKeyframes } from './framing.mjs';
 import { sceneAt, sourceFrame, usePlayback } from './playback.js';
+import { NewVideo } from './new-video.jsx';
 import './editor.css';
 
 async function loadProject(signal) {
@@ -341,6 +342,7 @@ function Editor() {
           </p>
         </div>
         <div className="export-controls">
+          <a className="new-video-link" href="/new-video">New video</a>
           <button id="export-video" type="button" disabled={!canExport} onClick={exportProject}
             title={needsSave ? 'Save changes before exporting' : 'Export the saved revision'}>Export MP4</button>
         </div>
@@ -389,6 +391,6 @@ function DraftPreview() {
   );
 }
 
-createRoot(document.getElementById('root')).render(
-  window.location.pathname === '/draft-preview' ? <DraftPreview /> : <Editor />,
-);
+const pages = { '/draft-preview': DraftPreview, '/new-video': NewVideo };
+const Page = pages[window.location.pathname] ?? Editor;
+createRoot(document.getElementById('root')).render(<Page />);

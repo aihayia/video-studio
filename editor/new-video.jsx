@@ -1,0 +1,162 @@
+import React, { useEffect, useState } from 'react';
+
+const endpoint = '/api/video-drafts';
+const sceneDirections = [
+  ['background', 'Background'], ['manim', 'Manim'], ['web', 'Live web'],
+];
+
+async function request(path, body) {
+  const response = await fetch(endpoint + path, body === undefined ? undefined : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? 'Video draft unavailable.');
+  return result;
+}
+
+function SceneForm({ scene, index, busy, onSave, onRegenerate }) {
+  return (
+    <form className="intake-panel" onSubmit={(event) => {
+      event.preventDefault();
+      const fields = Object.fromEntries(new FormData(event.currentTarget));
+      onSave({ ...fields, index, seconds: Number(fields.seconds) });
+    }}>
+      <fieldset disabled={busy}>
+        <legend>Scene {index + 1}</legend>
+        <blockquote>{scene.narration}</blockquote>
+        <div className="intake-fields">
+          <label>Goal<input name="goal" defaultValue={scene.goal} required maxLength={2000} /></label>
+          <label>Estimated seconds<input name="seconds" type="number" min="0.01" max="600"
+            step="any" defaultValue={scene.seconds} required /></label>
+        </div>
+        {sceneDirections.map(([name, label]) => (
+          <label key={name}>{label}<textarea name={name} defaultValue={scene[name]} rows={2} maxLength={3000} /></label>
+        ))}
+        <div className="intake-actions">
+          <button>Save scene {index + 1}</button>
+          <button type="button" onClick={onRegenerate}>Regenerate scene {index + 1}</button>
+        </div>
+      </fieldset>
+    </form>
+  );
+}
+
+export function NewVideo() {
+  const [id, setId] = useState(() => new URLSearchParams(window.location.search).get('draft'));
+  const [draft, setDraft] = useState(null);
+  const [direction, setDirection] = useState('');
+  const [script, setScript] = useState('');
+  const [busy, setBusy] = useState(Boolean(id));
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    document.title = 'Video Studio · New video';
+    if (!id) return;
+    let current = true;
+    request('/' + encodeURIComponent(id)).then((saved) => {
+      if (!current) return;
+      setDraft(saved);
+      setDirection(saved.direction);
+      setScript(saved.script);
+    }).catch((failure) => {
+      if (current) setError(failure.message);
+    }).finally(() => {
+      if (current) setBusy(false);
+    });
+    return () => { current = false; };
+  }, [id]);
+
+  async function perform(action, body, progress, complete) {
+    setBusy(true);
+    setError('');
+    setStatus(progress);
+    try {
+      const saved = await request(draft ? `/${draft.id}/${action}` : '',
+        draft ? { ...body, revision: draft.revision } : body);
+      setDraft(saved);
+      if (!draft) {
+        window.history.replaceState(null, '', `/new-video?draft=${saved.id}`);
+      }
+      if (!draft || action === 'research') setDirection(saved.direction);
+      if (!draft || action === 'script' || action === 'approve') setScript(saved.script);
+      setStatus(complete);
+    } catch (failure) {
+      setStatus('');
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function start(event) {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(event.currentTarget));
+    perform(null, { ...fields, duration: Number(fields.duration) }, 'Creating draft…', 'Draft created.');
+  }
+
+  const approved = draft?.approvedScript != null && script === draft.approvedScript;
+  return (
+    <main className="video-intake">
+      <div className="project-heading">
+        <h1>{draft ? 'Video draft' : 'New video'}</h1>
+        <nav>{(draft || id) && <a href="/new-video">New video</a>} <a href="/">Pilot editor</a></nav>
+      </div>
+      <div className="intake-feedback">
+        {error && <p role="alert">{error}</p>}
+        {status && <p role="status">{status}</p>}
+      </div>
+      {!draft && !id && <form className="intake-panel" onSubmit={start}>
+        <fieldset disabled={busy}>
+          <legend>Source content</legend>
+          <div className="intake-fields">
+            <label>Content type<select name="inputType">
+              <option value="topic">Topic</option><option value="article">Article</option><option value="script">Existing script</option>
+            </select></label>
+            <label>Video type<select name="preset">
+              <option value="explainer">Programming explainer</option>
+              <option value="animated">Animated concept</option>
+              <option value="walkthrough">Code walkthrough</option>
+            </select></label>
+            <label>Audience<input name="audience" defaultValue="Beginners" maxLength={200} required /></label>
+            <label>Language<input name="language" defaultValue="English" maxLength={100} required /></label>
+            <label>Target duration (seconds)<input name="duration" type="number" min="1" max="600" defaultValue="60" required /></label>
+          </div>
+          <label>Your content<textarea name="content" rows={9} required maxLength={24000} /></label>
+          <button>Create draft</button>
+        </fieldset>
+      </form>}
+      {draft && <>
+        <details className="intake-panel"><summary>Source content</summary><blockquote>{draft.content}</blockquote></details>
+        <section className="intake-panel">
+          <h2>Research and direction</h2>
+          <label>Video direction<textarea value={direction} onChange={(event) => setDirection(event.target.value)}
+            rows={5} maxLength={16000} disabled={busy} /></label>
+          {draft.sources.length > 0 && <ul>{draft.sources.map(({ url, title }) => (
+            <li key={url}><a href={url} target="_blank" rel="noreferrer">{title}</a></li>
+          ))}</ul>}
+          <button disabled={busy} onClick={() => perform('research', {}, 'Researching…', 'Research ready.')}>Research and suggest direction</button>
+        </section>
+        <section className="intake-panel">
+          <h2>Narration</h2>
+          <label>Video script<textarea value={script} onChange={(event) => setScript(event.target.value)}
+            rows={9} maxLength={24000} disabled={busy} /></label>
+          <div className="intake-actions">
+            <button disabled={busy || approved} onClick={() => perform('script', { direction }, 'Writing script…', 'Script ready for review.')}>Generate script</button>
+            <button disabled={busy || !script.trim() || (approved && direction === draft.direction)}
+              onClick={() => perform('approve', { script, direction }, 'Saving script…', 'Script approved.')}>Approve script</button>
+          </div>
+        </section>
+        <section className="intake-panel">
+          <h2>Scene plan</h2>
+          <button disabled={busy || !approved || Boolean(draft.scenes.length)}
+            onClick={() => perform('scenes', {}, 'Planning scenes…', 'Scene plan ready.')}>Generate scenes</button>
+        </section>
+        {draft.scenes.map((scene, index) => <SceneForm key={JSON.stringify(scene)} scene={scene}
+          index={index} busy={busy || !approved} onSave={(fields) =>
+            perform('scene', fields, 'Saving scene…', `Scene ${index + 1} saved.`)}
+          onRegenerate={() => perform('regenerate-scene', { index }, 'Planning scene…', `Scene ${index + 1} updated.`)} />)}
+      </>}
+    </main>
+  );
+}

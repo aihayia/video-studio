@@ -72,6 +72,16 @@ python -m scripts.script_intake review draft
 
 To revise a scene's visual intent, edit its `visual_intent` in `draft/storyboard.json` and rerun `python -m scripts.script_intake validate draft`.
 
+## Start a video in the browser
+
+Build and start the local editor, then select **New video** or open `http://127.0.0.1:4173/new-video`. Paste a topic, article, or script. Choose a programming explainer, animated concept, or code walkthrough and create the draft.
+
+For AI generation, set `OPENAI_API_KEY` and `VIDEO_STUDIO_OPENAI_MODEL` in the server environment before starting it. Choose a Responses API model that supports web search and Structured Outputs. Generation requests send the relevant draft content to OpenAI. The API key stays in the server process.
+
+Use **Research and suggest direction** to gather sources. Edit the direction, generate or enter a script, and click **Approve script**. **Generate scenes** uses the saved script verbatim. Each scene has editable timing and separate directions for the background, Manim, and live web layers. Save or regenerate a single scene from its card.
+
+Drafts are stored under `.local-render/editor/video-drafts/`. Keep the draft URL to reopen it. The browser workflow ends at the scene plan. Existing CLI rendering and draft playback remain available.
+
 ## Start a draft from an article
 
 Give Codex a local UTF-8 article and ask it to draft narration and a scene proposal. Review the adapted narration, then initialize the draft with both files.

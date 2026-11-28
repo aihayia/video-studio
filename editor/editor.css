@@ -50,6 +50,43 @@ main { max-width: 1496px; margin: auto; padding: 22px clamp(16px, 4vw, 52px) 32p
   border-radius: 12px;
   background: #000;
 }
+.new-video-link, .video-intake a { color: var(--accent); }
+.new-video-link { margin-inline-end: 16px; }
+.video-intake { max-width: 880px; }
+.video-intake nav a + a { margin-inline-start: 12px; }
+.intake-panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 14px;
+  padding: clamp(14px, 4vw, 24px);
+}
+.intake-panel h2, .intake-panel legend { font-size: 1rem; font-weight: 650; }
+.intake-panel fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.intake-panel label { display: grid; gap: 6px; margin: 12px 0; color: var(--muted); font-size: .9rem; }
+.intake-panel :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: #0f1517;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px 10px;
+}
+.intake-panel textarea { resize: vertical; }
+.intake-panel button {
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  padding: 8px 13px;
+  color: #10211b;
+  background: var(--accent);
+  font-weight: 650;
+}
+.intake-panel blockquote { margin-inline: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.intake-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 0 12px; }
+.intake-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.intake-feedback [role="alert"] { color: #ffadad; }
 .project-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
 h1 { font-size: clamp(25px, 3.4vw, 34px); line-height: 1; margin: 0; letter-spacing: -.035em; }
 .project-heading p { margin: 6px 0 0; }
