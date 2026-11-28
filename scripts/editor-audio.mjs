@@ -55,7 +55,8 @@ export async function prepareAudioVideo({ root, picture, output, wave }) {
       '-nostdin', '-n', '-v', 'error', '-xerror', '-i', picture, '-f', 'wav', '-i', take,
       '-filter_complex',
       '[1:a]aformat=sample_rates=48000:channel_layouts=mono,apad,atrim=end_sample=240000,asetpts=N/SR/TB[hook];' +
-        '[0:a]aformat=sample_rates=48000:channel_layouts=mono,atrim=start_sample=240000,asetpts=N/SR/TB[rest];' +
+        // AAC decoders can expose padding from the last packet beyond the pilot timeline.
+        '[0:a]aformat=sample_rates=48000:channel_layouts=mono,atrim=start_sample=240000:end_sample=4320000,asetpts=N/SR/TB[rest];' +
         '[hook][rest]concat=n=2:v=0:a=1[audio]',
       '-map', '0:v:0', '-map', '[audio]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '96k',
       '-movie_timescale', '48000', '-movflags', '+faststart', temporary,

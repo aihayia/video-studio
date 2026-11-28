@@ -95,7 +95,15 @@ function wavTone(seconds) {
 }
 
 test('Hook narration saves a fixed-duration take and restores the original', async (t) => {
-  const url = await serve(t, { renderHook: ({ cleanVideo, output }) => copyFile(cleanVideo, output) });
+  const mediaDirectory = await mkdtemp(join(tmpdir(), 'video-audio-padding-'));
+  t.after(() => rm(mediaDirectory, { recursive: true, force: true }));
+  const video = 'database-index-clean-preview.mp4';
+  const captions = 'database-index-synthetic.vtt';
+  await copyFile(join(pilotMediaDirectory, captions), join(mediaDirectory, captions));
+  // Exercise decoded AAC overhang even with FFmpeg versions that trim packet padding.
+  await run(await localFFmpeg(), ['-v', 'error', '-i', join(pilotMediaDirectory, video),
+    '-c:v', 'copy', '-af', 'apad=pad_len=512', '-c:a', 'aac', join(mediaDirectory, video)]);
+  const url = await serve(t, { mediaDirectory, renderHook: ({ cleanVideo, output }) => copyFile(cleanVideo, output) });
   const load = async () => (await fetch(`${url}/pilot`)).json();
   const save = (revision, body) => fetch(`${url}/pilot/hook-audio`, {
     method: body ? 'PUT' : 'DELETE',
@@ -152,7 +160,10 @@ test('Hook narration agrees in browser preview and trimmed browser and CLI expor
   const openHook = () => page.getByRole('button', { name: 'Hook', exact: true }).click();
   await openHook();
   await page.getByLabel(/WAV recording/).setInputFiles({ name: 'take.wav', mimeType: 'audio/wav', buffer: wavTone(1) });
+  const savedAudio = page.waitForResponse((response) => response.url().endsWith('/pilot/hook-audio'));
   await page.getByRole('button', { name: 'Save narration' }).click();
+  const saved = await savedAudio;
+  assert.equal(saved.status(), 200, await saved.text());
   await page.getByText('Hook narration saved', { exact: true }).waitFor();
   await page.reload();
   await openHook();
@@ -181,8 +192,10 @@ test('Hook narration agrees in browser preview and trimmed browser and CLI expor
   ], { timeout: 180_000 });
   const cliExport = join(mediaDirectory, 'exports', JSON.parse(stdout).bundle, 'database-index.mp4');
   async function samples(file, seconds) {
-    const { stdout: pcm } = await run(ffmpeg, ['-v', 'error', '-ss', String(seconds), '-i', file,
-      '-t', '0.2', '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1'], { encoding: 'buffer' });
+    const first = Math.round(seconds * 8000);
+    const { stdout: pcm } = await run(ffmpeg, ['-v', 'error', '-i', file, '-vn', '-ac', '1',
+      '-af', `aresample=8000,atrim=start_sample=${first}:end_sample=${first + 1600}`,
+      '-f', 's16le', 'pipe:1'], { encoding: 'buffer' });
     assert.equal(pcm.length, 3200);
     return Array.from({ length: 1600 }, (_, index) => pcm.readInt16LE(index * 2));
   }
@@ -190,12 +203,15 @@ test('Hook narration agrees in browser preview and trimmed browser and CLI expor
   const original = join(mediaDirectory, 'database-index-clean-preview.mp4');
   const narration = await samples(original, 6);
   assert(rms(narration) > 100);
-  for (const [file, offset] of [[preview, 0], [browserExport, 0.5], [cliExport, 0.5]]) {
+  for (const [label, file, offset] of [
+    ['preview', preview, 0], ['browser export', browserExport, 0.5], ['CLI export', cliExport, 0.5],
+  ]) {
     const tone = await samples(file, 0.6 - offset);
     assert(rms(tone) > 5000);
     assert(rms(await samples(file, 2 - offset)) < 30);
     const later = await samples(file, 6 - offset);
-    assert(rms(later.map((sample, index) => sample - narration[index])) < rms(narration) * 0.12);
+    const relativeError = rms(later.map((sample, index) => sample - narration[index])) / rms(narration);
+    assert(relativeError < 0.12, `${label} later narration relative error: ${relativeError}`);
   }
 });
 
