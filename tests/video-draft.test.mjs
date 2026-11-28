@@ -219,6 +219,17 @@ test('Scene Manager synchronizes selection, saves names and handles stale tabs',
   await page.getByLabel('Scene name', { exact: true }).fill('Opening');
   await page.getByRole('button', { name: 'Timeline scene 2: Scene 2' }).click();
   assert.equal(await page.getByLabel('Scene name', { exact: true }).inputValue(), 'Scene 2');
+  assert.equal(await page.getByRole('slider', { name: 'Project playhead' }).getAttribute('aria-valuenow'), '15');
+  await page.getByRole('slider', { name: 'Project playhead' }).focus();
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.getByLabel('Scene name', { exact: true }).inputValue(), 'Opening');
+  assert.equal(await page.getByLabel('Project timecode').textContent(), '00:00:14');
+  await page.getByRole('button', { name: 'Next frame', exact: true }).click();
+  assert.equal(await page.getByLabel('Scene name', { exact: true }).inputValue(), 'Scene 2');
+  await page.getByRole('slider', { name: 'Project playhead' }).focus();
+  await page.keyboard.press('Home');
+  await page.getByRole('slider', { name: 'Timeline zoom' }).fill('2');
+  assert.equal(await page.getByRole('slider', { name: 'Project playhead' }).getAttribute('aria-valuenow'), '0');
   await page.getByRole('button', { name: 'Opening 1.00 s · empty' }).click();
   assert.equal(await page.getByLabel('Scene name', { exact: true }).inputValue(), 'Opening');
   await page.route('**/api/editor-projects/*', (route) =>

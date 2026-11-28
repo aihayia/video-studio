@@ -74,6 +74,12 @@ Các nguồn và preview đã tạo ở màn hình Draft tiếp tục được t
 
 Project giữ sourceDraftId và sourceDraftRevision để xác định dữ liệu đã nhập. Thao tác mở Editor ưu tiên project hiện có của draft đó. Lát cắt này dùng profile draft 360 × 640 @ 15 fps từ luồng hiện tại; Render Profiles nâng cao thuộc Stage E.
 
+### Tham chiếu HyperFrames cho timeline
+
+Đối chiếu EditorShell, PreviewPane, TimelinePane và timelineRulerGeometry tại commit ef916399c. Timeline của Video Studio có track header, clip theo tỷ lệ thời lượng, thước thời gian, playhead, scrub bằng chuột, phím trái/phải, Home/End, bước một frame và zoom cuộn ngang. Seek qua ranh giới scene cập nhật selection và Inspector; chọn scene đưa playhead đến frame đầu scene.
+
+Hàm tính khoảng tick được chuyển từ HyperFrames sang JavaScript, có nguồn và giấy phép tại docs/reuse-registry.md. Các thao tác drag/trim/split clip tiếp tục thuộc các lát cắt Scene Manager sau.
+
 ### Các bước tiếp nối trong Stage A
 
 Sau lát cắt mở và lưu, Stage A bổ sung Add Scene, Duplicate, Delete, reorder, đổi duration và Split at playhead. Mỗi bước cần mô tả dữ liệu và thao tác Undo/Redo trước khi triển khai. Split và thay duration phải xét visual/audio cùng cảnh báo nội dung bị ảnh hưởng như v1.5 yêu cầu.

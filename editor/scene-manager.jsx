@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { SceneTimeline, frameTimecode } from './scene-timeline.jsx';
 
 async function projectRequest(id, body) {
   if (!id) throw new Error('Open a saved draft to enter the Editor.');
@@ -19,6 +20,7 @@ export function SceneManager() {
   const [project, setProject] = useState(null);
   const [titles, setTitles] = useState([]);
   const [selected, setSelected] = useState(0);
+  const [frame, setFrame] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState(false);
@@ -80,6 +82,14 @@ export function SceneManager() {
     return { start, end: startFrame };
   });
   const sourceUrl = '/new-video?draft=' + encodeURIComponent(project.sourceDraftId);
+  function selectScene(index) {
+    setSelected(index);
+    setFrame(ranges[index].start);
+  }
+  function seek(next) {
+    setFrame(next);
+    setSelected(ranges.findIndex(({ start, end }) => start <= next && next < end));
+  }
   return <div className="scene-editor">
     <header className="scene-editor-toolbar">
       <div><h1>{project.title}</h1><span className="metadata">{project.width} × {project.height} · {project.fps} fps</span></div>
@@ -93,7 +103,7 @@ export function SceneManager() {
       {conflict && <button disabled={saving} onClick={reload}>Reload saved project</button>}</div>}
     <nav className="scene-strip" aria-label="Scenes">
       {project.scenes.map((item, index) => <button key={item.id} aria-pressed={index === selected}
-        onClick={() => setSelected(index)}>
+        onClick={() => selectScene(index)}>
         <span className="scene-thumbnail" aria-hidden="true" />
         <strong>{titles[index] || 'Unnamed scene'}</strong>
         <span>{(item.durationFrames / project.fps).toFixed(2)} s · {item.state}</span>
@@ -105,6 +115,8 @@ export function SceneManager() {
         <p>No visuals added to this scene.</p>
       </aside>
       <section className="scene-editor-canvas-panel" aria-label="Scene canvas">
+        <div className="scene-canvas-heading"><h2>{titles[selected] || 'Unnamed scene'}</h2>
+          <output aria-label="Scene timecode">{frameTimecode(frame - ranges[selected].start, project.fps)}</output></div>
         <div className="scene-editor-canvas" style={{ aspectRatio: `${project.width} / ${project.height}` }}
           aria-label={`Empty canvas for ${titles[selected] || 'Unnamed scene'}`} />
         <p className="metadata">Transparent canvas · {project.width} × {project.height}</p>
@@ -126,16 +138,7 @@ export function SceneManager() {
         </details>
       </aside>
     </div>
-    <section className="scene-editor-timeline" aria-label="Project timeline">
-      <h2>Scenes · {startFrame} frames</h2>
-      <div className="scene-timeline-clips">
-        {project.scenes.map((item, index) => <button key={item.id} aria-pressed={selected === index}
-          style={{ flexGrow: item.durationFrames }} onClick={() => setSelected(index)}
-          aria-label={`Timeline scene ${index + 1}: ${titles[index] || 'Unnamed scene'}`}>
-          <strong>{titles[index] || 'Unnamed scene'}</strong>
-          <span>{ranges[index].start}–{ranges[index].end} frames</span>
-        </button>)}
-      </div>
-    </section>
+    <SceneTimeline scenes={project.scenes} titles={titles} fps={project.fps} ranges={ranges}
+      selected={selected} frame={frame} onSeek={seek} onSelect={selectScene} />
   </div>;
 }
