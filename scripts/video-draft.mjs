@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { ProjectError } from './editor-project.mjs';
+import { pcmWaveDuration } from './draft-speech.mjs';
 
 function text(value, label, max, required = true) {
   if (typeof value !== 'string' || value.length > max || (required && !value.trim())) {
@@ -49,9 +50,10 @@ function reviewScenes(result, script) {
   }
 }
 
-export function createVideoDrafts(directory, generate) {
+export function createVideoDrafts(directory, generate, listVoices, synthesize) {
   let writes = Promise.resolve();
   const file = (id) => join(directory, `${id}.json`);
+  const takeDirectory = (draft) => join(directory, draft.id, 'narration', draft.takeSet);
 
   async function load(id) {
     try {
@@ -93,12 +95,22 @@ export function createVideoDrafts(directory, generate) {
     if (draft.revision !== revision) throw new ProjectError(409, 'The draft changed. Reload before continuing.');
   }
 
+  async function narrationFile(id, set, filename) {
+    const draft = await load(id);
+    if (draft.takeSet !== set || !draft.scenes.some(({ take }) => take?.filename === filename)) {
+      throw new ProjectError(404, 'Narration take not found.');
+    }
+    return join(takeDirectory(draft), filename);
+  }
+
   async function update(id, action, body) {
     const draft = await load(id);
     checkRevision(draft, body.revision);
     const { inputType, content, preset, audience, language, duration: targetDuration } = draft;
     const brief = { inputType, content, preset, audience, language, targetDuration };
     let changes;
+    let wave;
+    let filename;
     switch (action) {
       case 'research': {
         const result = await generate('research', brief);
@@ -108,19 +120,49 @@ export function createVideoDrafts(directory, generate) {
       case 'script': {
         const direction = text(body.direction, 'Direction', 16000, false);
         const result = await generate('script', { ...brief, direction, sources: draft.sources });
-        changes = { direction, script: text(result.script, 'Script', 24000), approvedScript: null, scenes: [] };
+        changes = { direction, script: text(result.script, 'Script', 24000), approvedScript: null, scenes: [],
+          takeSet: draft.voice ? randomUUID() : undefined };
         break;
       }
       case 'approve': {
         const script = text(body.script, 'Script', 24000);
         const direction = text(body.direction ?? draft.direction, 'Direction', 16000, false);
-        changes = { script, direction, approvedScript: script, scenes: script === draft.approvedScript ? draft.scenes : [] };
+        changes = { script, direction, approvedScript: script };
+        if (script !== draft.approvedScript) {
+          Object.assign(changes, { scenes: [], takeSet: draft.voice ? randomUUID() : undefined });
+        }
         break;
       }
       case 'scenes': {
         if (draft.approvedScript === null) throw new ProjectError(409, 'Approve the script before generating scenes.');
+        if (draft.scenes.length) throw new ProjectError(409, 'The approved script already has a scene plan.');
         const result = await generate('scenes', { preset, audience, language, targetDuration, approvedScript: draft.approvedScript });
         changes = { scenes: reviewScenes(result, draft.approvedScript) };
+        break;
+      }
+      case 'voice': {
+        const voice = (await listVoices()).find(({ id }) => id === body.voice);
+        if (!voice) throw new ProjectError(400, 'Choose a narration voice.');
+        if (!voice.available) throw new ProjectError(503, voice.reason || 'That narration voice is unavailable.');
+        if (draft.voice === voice.id) return draft;
+        changes = { voice: voice.id, takeSet: randomUUID(), scenes: draft.scenes.map(({ take, ...scene }) => scene) };
+        break;
+      }
+      case 'narrate': {
+        const scene = Number.isInteger(body.index) && draft.scenes[body.index];
+        if (!scene || !draft.approvedScript || !draft.voice) {
+          throw new ProjectError(409, 'Approve the script, generate scenes, and choose a narration voice first.');
+        }
+        if (scene.take) return draft;
+        const voice = (await listVoices()).find(({ id }) => id === draft.voice);
+        if (!voice?.available) throw new ProjectError(503, voice?.reason || 'The selected narration voice is unavailable.');
+        wave = await synthesize({ text: scene.narration, voice: draft.voice });
+        filename = `scene-${scene.id}.wav`;
+        const take = {
+          filename, seconds: pcmWaveDuration(wave),
+          url: `/api/video-drafts/${id}/audio/${draft.takeSet}/${filename}`,
+        };
+        changes = { scenes: draft.scenes.with(body.index, { ...scene, take }) };
         break;
       }
       case 'scene':
@@ -140,11 +182,15 @@ export function createVideoDrafts(directory, generate) {
     }
     const next = writes.then(async () => {
       checkRevision(await load(id), body.revision);
+      if (wave) {
+        await mkdir(takeDirectory(draft), { recursive: true });
+        await writeFile(join(takeDirectory(draft), filename), wave);
+      }
       return save({ ...draft, ...changes });
     });
     writes = next.catch(() => {});
     return next;
   }
 
-  return { create, load, update };
+  return { create, load, update, narrationFile };
 }

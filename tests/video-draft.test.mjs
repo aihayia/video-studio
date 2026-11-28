@@ -9,10 +9,10 @@ import { chromium } from 'playwright-core';
 import { createPreviewServer } from '../scripts/preview-editor.mjs';
 import { generateVideoDraft } from '../scripts/video-draft-ai.mjs';
 
-async function serve(t, generateDraft) {
+async function serve(t, generateDraft, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'video-drafts-'));
   t.after(() => rm(directory, { force: true, recursive: true }));
-  const server = createPreviewServer({ videoDraftDirectory: directory, generateDraft }).listen(0, '127.0.0.1');
+  const server = createPreviewServer({ videoDraftDirectory: directory, generateDraft, ...options }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((done) => {
     server.close(done);
@@ -20,6 +20,69 @@ async function serve(t, generateDraft) {
   }));
   return `http://127.0.0.1:${server.address().port}`;
 }
+
+function oneSecondWave() {
+  const wave = Buffer.alloc(44 + 16000);
+  wave.write('RIFF', 0); wave.writeUInt32LE(wave.length - 8, 4);
+  wave.write('WAVEfmt ', 8); wave.writeUInt32LE(16, 16);
+  wave.writeUInt16LE(1, 20); wave.writeUInt16LE(1, 22);
+  wave.writeUInt32LE(8000, 24); wave.writeUInt32LE(16000, 28);
+  wave.writeUInt16LE(2, 32); wave.writeUInt16LE(16, 34);
+  wave.write('data', 36); wave.writeUInt32LE(16000, 40);
+  return wave;
+}
+
+test('scene narration saves a playable take only for the matching draft revision', async (t) => {
+  const wave = oneSecondWave();
+  const voices = [{ id: 'kokoro', label: 'Kokoro', available: true }];
+  let release;
+  let started;
+  const synthesizing = new Promise((resolve) => { started = resolve; });
+  let attempts = 0;
+  const url = await serve(t, async () => ({ scenes: [
+    { ending: 'First.', goal: 'First', seconds: 0.5, background: '', manim: '', web: '' },
+    { ending: 'Second.', goal: 'Second', seconds: 2, background: '', manim: '', web: '' },
+  ] }), { listNarrationVoices: async () => voices, synthesizeNarration: async ({ text, voice }) => {
+    assert.equal(voice, 'kokoro');
+    if (text === 'First.') return wave;
+    assert.equal(text, ' Second.');
+    if (++attempts === 1) return Buffer.from('malformed WAV');
+    started();
+    await new Promise((resolve) => { release = resolve; });
+    return wave;
+  } });
+  const base = url + '/api/video-drafts';
+  const post = (path, body) => fetch(base + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  async function result(response) {
+    assert.ok(response.ok, await response.clone().text());
+    return response.json();
+  }
+  let draft = await result(await post('', { content: 'First. Second.', inputType: 'script',
+    preset: 'explainer', audience: 'Beginners', language: 'English', duration: 60 }));
+  const path = '/' + draft.id;
+  const act = (action, body) => post(path + '/' + action, { revision: draft.revision, ...body });
+  draft = await result(await act('approve', { script: draft.script }));
+  draft = await result(await act('scenes'));
+  draft = await result(await act('voice', { voice: 'kokoro' }));
+  draft = await result(await act('narrate', { index: 0 }));
+  const first = draft.scenes[0].take;
+  assert.equal(first.seconds, 1);
+  assert.equal(first.filename, 'scene-scene-1.wav');
+  assert.deepEqual(Buffer.from(await (await fetch(url + first.url)).arrayBuffer()), wave);
+  const range = await fetch(url + first.url, { headers: { Range: 'bytes=0-3' } });
+  assert.equal(range.status, 206);
+  assert.equal(await range.text(), 'RIFF');
+  assert.equal((await act('narrate', { index: 1 })).status, 502);
+  assert.deepEqual((await result(await fetch(base + path))).scenes[0].take, first);
+  const inFlight = act('narrate', { index: 1 });
+  await synthesizing;
+  draft = await result(await act('approve', { script: 'Different script.' }));
+  release();
+  assert.equal((await inFlight).status, 409);
+  assert.equal((await fetch(url + first.url)).status, 404);
+});
 
 test('video drafts generate scenes from the exact approved script and retain edits', async (t) => {
   const url = await serve(t, async (stage, draft) => {
@@ -110,9 +173,12 @@ test('New video takes pasted content through script approval and an editable sce
     if (stage === 'script') return { script: 'This is the draft.' };
     assert.equal(draft.approvedScript, 'Show the result. Explain it.');
     return { scenes: [
-      { ending: 'result.', goal: 'Show a result', seconds: 2, background: 'Dark', manim: 'Draw it', web: '' },
+      { ending: 'result.', goal: 'Show a result', seconds: 0.5, background: 'Dark', manim: 'Draw it', web: '' },
       { ending: 'it.', goal: 'Explain the result', seconds: 4, background: 'Dark', manim: '', web: 'Add labels' },
     ] };
+  }, {
+    listNarrationVoices: async () => [{ id: 'kokoro', label: 'Kokoro', language: 'English', available: true }],
+    synthesizeNarration: async () => oneSecondWave(),
   });
   const browser = await chromium.launch({ executablePath: chrome });
   t.after(() => browser.close());
@@ -134,7 +200,20 @@ test('New video takes pasted content through script approval and an editable sce
   await scene.getByLabel('Live web').fill('Animate the labels');
   await scene.getByRole('button', { name: 'Save scene 2' }).click();
   await page.getByText('Scene 2 saved.').waitFor();
+  await page.getByLabel('Narration voice').selectOption('kokoro');
+  await page.getByRole('button', { name: 'Generate narration for scene 1' }).click();
+  await page.getByText('Narration 1.00 s · 0.50 s over estimate').waitFor();
+  await page.getByRole('button', { name: 'Generate missing narration' }).click();
+  await page.getByText('Scene narration ready.').waitFor();
   await page.reload();
+  await page.waitForFunction(() => document.querySelector('#narration-voice')?.value === 'kokoro');
+  const audio = page.getByLabel('Scene 1 narration');
+  await audio.evaluate(async (element) => {
+    await element.play();
+    element.pause();
+  });
+  assert.equal(await audio.evaluate((element) => element.duration), 1);
+  assert.equal(await scene.getByRole('link', { name: 'Download WAV' }).getAttribute('download'), 'scene-scene-2.wav');
   assert.equal(await scene.getByLabel('Live web').inputValue(), 'Animate the labels');
   assert.equal(await page.getByRole('group', { name: 'Scene 1' }).getByLabel('Manim').inputValue(), 'Draw it');
 });

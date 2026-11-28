@@ -14,6 +14,7 @@ import { audioVideo, prepareAudioVideo, readWave } from './editor-audio.mjs';
 import { normalizeKeyframes } from '../editor/framing.mjs';
 import { createVideoDrafts } from './video-draft.mjs';
 import { generateVideoDraft } from './video-draft-ai.mjs';
+import { listNarrationVoices as defaultListVoices, synthesizeNarration as defaultSynthesizeNarration } from './draft-speech.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const editorBuild = join(root, 'editor/dist');
@@ -136,10 +137,12 @@ export function createPreviewServer({
   draftPreviewDirectory,
   videoDraftDirectory = join(root, '.local-render/editor/video-drafts'),
   generateDraft = generateVideoDraft,
+  listNarrationVoices = defaultListVoices,
+  synthesizeNarration = defaultSynthesizeNarration,
   renderHook = defaultRenderHook,
 } = {}) {
   const store = createProjectStore(projectDirectory);
-  const videoDrafts = createVideoDrafts(videoDraftDirectory, generateDraft);
+  const videoDrafts = createVideoDrafts(videoDraftDirectory, generateDraft, listNarrationVoices, synthesizeNarration);
   let exporting = false;
   let rendering = false;
   const originalVideo = join(mediaDirectory, videoName);
@@ -164,6 +167,11 @@ export function createPreviewServer({
   return createServer(async (request, response) => {
     try {
       const path = new URL(request.url, 'http://127.0.0.1').pathname;
+      if (path === '/api/narration-voices' && request.method === 'GET') {
+        requireLocalEditor(request, 'Open Video Studio locally to access narration voices.');
+        json(response, 200, await listNarrationVoices());
+        return;
+      }
       const draftRoute = /^\/api\/video-drafts(?:\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/([a-z-]+))?)?$/.exec(path);
       if (draftRoute) {
         requireLocalEditor(request, 'Open Video Studio locally to access video drafts.');
@@ -311,7 +319,9 @@ export function createPreviewServer({
       const asset = /^\/assets\/(index-[a-zA-Z0-9_-]+\.(js|css))$/.exec(path);
       const hook = /^\/media\/hook\/([a-f0-9]{32})\.mp4$/.exec(path);
       const audio = /^\/media\/hook-audio\/([a-f0-9]{32})\/(original|[a-f0-9]{32})\.mp4$/.exec(path);
-      const route = download ? [
+      const narration = /^\/api\/video-drafts\/([a-f0-9-]{36})\/audio\/([a-f0-9-]{36})\/(scene-scene-[1-9][0-9]*\.wav)$/.exec(path);
+      if (narration) requireLocalEditor(request, 'Open Video Studio locally to play narration.');
+      const route = narration ? [await videoDrafts.narrationFile(...narration.slice(1)), 'audio/wav'] : download ? [
         join(mediaDirectory, 'exports', download[1], download[2]),
         download[3] === 'mp4' ? 'video/mp4' : 'text/vtt; charset=utf-8',
       ] : asset ? [
@@ -332,7 +342,8 @@ export function createPreviewServer({
       const headers = { 'Content-Type': route[1], 'Content-Length': info.size };
       let range;
       if (download) headers['Content-Disposition'] = `attachment; filename="${download[2]}"`;
-      if (route[1] === 'video/mp4') {
+      if (narration) headers['Cache-Control'] = 'no-store';
+      if (route[1] === 'video/mp4' || narration) {
         headers['Accept-Ranges'] = 'bytes';
         if (request.headers.range) {
           range = byteRange(request.headers.range, info.size);

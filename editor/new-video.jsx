@@ -14,7 +14,7 @@ async function request(path, body) {
   return result;
 }
 
-function SceneForm({ scene, index, busy, onSave, onRegenerate }) {
+function SceneForm({ scene, index, busy, canNarrate, onSave, onRegenerate, onNarrate }) {
   return (
     <form className="intake-panel" onSubmit={(event) => {
       event.preventDefault();
@@ -36,6 +36,17 @@ function SceneForm({ scene, index, busy, onSave, onRegenerate }) {
           <button>Save scene {index + 1}</button>
           <button type="button" onClick={onRegenerate}>Regenerate scene {index + 1}</button>
         </div>
+        {scene.take ? (
+          <div className="scene-narration">
+            <p>Narration {scene.take.seconds.toFixed(2)} s
+              {scene.take.seconds > scene.seconds && ` · ${(scene.take.seconds - scene.seconds).toFixed(2)} s over estimate`}
+            </p>
+            <audio controls preload="metadata" src={scene.take.url} aria-label={`Scene ${index + 1} narration`} />
+            <a href={scene.take.url} download={scene.take.filename}>Download WAV</a>
+          </div>
+        ) : <button className="scene-narration" type="button" disabled={!canNarrate} onClick={onNarrate}>
+          Generate narration for scene {index + 1}
+        </button>}
       </fieldset>
     </form>
   );
@@ -49,6 +60,23 @@ export function NewVideo() {
   const [busy, setBusy] = useState(Boolean(id));
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
+  const [voices, setVoices] = useState([]);
+  const canPlanNarration = Boolean(draft?.scenes.length);
+
+  useEffect(() => {
+    if (!canPlanNarration) return;
+    const controller = new AbortController();
+    fetch('/api/narration-voices', { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error('Narration voices unavailable.');
+        return response.json();
+      })
+      .then(setVoices)
+      .catch((failure) => {
+        if (!controller.signal.aborted) setError(failure.message);
+      });
+    return () => controller.abort();
+  }, [canPlanNarration]);
 
   useEffect(() => {
     document.title = 'Video Studio · New video';
@@ -95,7 +123,28 @@ export function NewVideo() {
     perform(null, { ...fields, duration: Number(fields.duration) }, 'Creating draft…', 'Draft created.');
   }
 
+  async function generateMissing() {
+    setBusy(true);
+    setError('');
+    const failed = [];
+    let current = draft;
+    for (const [index, scene] of draft.scenes.entries()) {
+      if (scene.take) continue;
+      setStatus(`Generating narration for scene ${index + 1}…`);
+      try {
+        current = await request(`/${current.id}/narrate`, { revision: current.revision, index });
+        setDraft(current);
+      } catch (failure) {
+        failed.push(`Scene ${index + 1}: ${failure.message}`);
+      }
+    }
+    setStatus(failed.length ? '' : 'Scene narration ready.');
+    setError(failed.join(' '));
+    setBusy(false);
+  }
+
   const approved = draft?.approvedScript != null && script === draft.approvedScript;
+  const canNarrate = approved && Boolean(voices.find(({ id }) => id === draft?.voice)?.available);
   return (
     <main className="video-intake">
       <div className="project-heading">
@@ -152,10 +201,28 @@ export function NewVideo() {
           <button disabled={busy || !approved || Boolean(draft.scenes.length)}
             onClick={() => perform('scenes', {}, 'Planning scenes…', 'Scene plan ready.')}>Generate scenes</button>
         </section>
-        {draft.scenes.map((scene, index) => <SceneForm key={JSON.stringify(scene)} scene={scene}
+        {canPlanNarration && <section className="intake-panel">
+          <h2>Scene narration</h2>
+          <label>Narration voice<select id="narration-voice" value={draft.voice ?? ''} disabled={busy || !approved || !voices.length}
+            onChange={(event) => perform('voice', { voice: event.target.value }, 'Saving voice…', 'Narration voice saved.')}>
+            <option value="" disabled>Choose a voice</option>
+            {voices.map(({ id, label, language, available }) => (
+              <option key={id} value={id} disabled={!available}>{language} · {label}{available ? '' : ' (unavailable)'}</option>
+            ))}
+          </select></label>
+          {voices.filter(({ available }) => !available).map(({ id, label, reason }) => (
+            <p key={id}>{label} · {reason}</p>
+          ))}
+          {draft.voice && draft.scenes.some(({ take }) => take) && <p>Changing voice clears this scene plan’s current takes.</p>}
+          <button disabled={busy || !canNarrate || draft.scenes.every(({ take }) => take)}
+            onClick={generateMissing}>Generate missing narration</button>
+        </section>}
+        {draft.scenes.map(({ take, ...scene }, index) => <SceneForm key={JSON.stringify(scene)} scene={{ ...scene, take }}
+          canNarrate={canNarrate}
           index={index} busy={busy || !approved} onSave={(fields) =>
             perform('scene', fields, 'Saving scene…', `Scene ${index + 1} saved.`)}
-          onRegenerate={() => perform('regenerate-scene', { index }, 'Planning scene…', `Scene ${index + 1} updated.`)} />)}
+          onRegenerate={() => perform('regenerate-scene', { index }, 'Planning scene…', `Scene ${index + 1} updated.`)}
+          onNarrate={() => perform('narrate', { index }, 'Generating narration…', `Scene ${index + 1} narration ready.`)} />)}
       </>}
     </main>
   );

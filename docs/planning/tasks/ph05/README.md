@@ -80,7 +80,27 @@ For AI generation, set `OPENAI_API_KEY` and `VIDEO_STUDIO_OPENAI_MODEL` in the s
 
 Use **Research and suggest direction** to gather sources. Edit the direction, generate or enter a script, and click **Approve script**. **Generate scenes** uses the saved script verbatim. Each scene has editable timing and separate directions for the background, Manim, and live web layers. Save or regenerate a single scene from its card.
 
-Drafts are stored under `.local-render/editor/video-drafts/`. Keep the draft URL to reopen it. The browser workflow ends at the scene plan. Existing CLI rendering and draft playback remain available.
+Drafts are stored under `.local-render/editor/video-drafts/`. Keep the draft URL to reopen it.
+
+### Generate scene narration
+
+After generating scenes, choose a **Narration voice** and generate an individual take or all missing takes. Preview or download each WAV from its scene card. When the measured take exceeds the scene estimate, edit the estimate before planning the picture render.
+
+The picker offers English Kokoro-82M Heart, Vietnamese VieNeu-TTS v3 Turbo ONNX FP32 Hải Đăng, and Vietnamese ZeroTTS Mai Chi. Install only the engines you need. From the repository root on Windows, with Python 3.12 and FFmpeg available:
+
+```powershell
+npm install --prefix .local-render/narrator kokoro-js@1.2.1
+
+py -3.12 -m venv .local-render/narrator/vieneu
+& ./.local-render/narrator/vieneu/Scripts/python.exe -m pip install vieneu==3.8.5
+
+py -3.12 -m venv .local-render/narrator/zerotts
+& ./.local-render/narrator/zerotts/Scripts/python.exe -m pip install zerotts==0.1.5
+```
+
+The first take may download model weights. The Vietnamese adapters use the workspace model cache by default. Set `VIDEO_STUDIO_VIENEU_PYTHON` or `VIDEO_STUDIO_ZEROTTS_PYTHON` to an absolute interpreter path to use a different environment. ZeroTTS also accepts a downloaded model directory through `VIDEO_STUDIO_ZEROTTS_MODEL`.
+
+The takes are stored under `.local-render/editor/video-drafts/<draft-id>/narration/<take-set>/`. For a matching CLI storyboard and rendered scenes, pass the current take folder to `scripts.assemble_draft_preview --narration-dir`.
 
 ## Start a draft from an article
 
