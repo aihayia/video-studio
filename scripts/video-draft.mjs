@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { ProjectError } from './editor-project.mjs';
@@ -29,6 +29,22 @@ function sceneFields(scene) {
   };
 }
 
+function visualSources(value) {
+  const backgroundColor = text(value?.backgroundColor, 'Background color', 7, false);
+  if (backgroundColor && !/^#[0-9a-f]{6}$/i.test(backgroundColor)) {
+    throw new ProjectError(400, 'Enter a background color like #142028 or leave it blank.');
+  }
+  return { backgroundColor,
+    background: text(value.background, 'Background HTML', 16000, false),
+    manim: text(value.manim, 'Manim Python', 16000, false),
+    web: text(value.web, 'Live web HTML', 16000, false),
+  };
+}
+
+function previewFrames(scene) {
+  return Math.ceil(Math.max(scene.seconds, scene.take?.seconds ?? 0) * 15);
+}
+
 function reviewScenes(result, script) {
   if (!Array.isArray(result?.scenes) || !result.scenes.length || result.scenes.length > 60) {
     throw new ProjectError(502, 'AI must return between 1 and 60 scenes.');
@@ -50,10 +66,12 @@ function reviewScenes(result, script) {
   }
 }
 
-export function createVideoDrafts(directory, generate, listVoices, synthesize) {
+export function createVideoDrafts(directory, generate, listVoices, synthesize, renderManim, checkWeb) {
   let writes = Promise.resolve();
   const file = (id) => join(directory, `${id}.json`);
   const takeDirectory = (draft) => join(directory, draft.id, 'narration', draft.takeSet);
+  const visualDirectory = (id) => join(directory, id, 'visuals');
+  const manimArtifact = (id, artifact) => join(visualDirectory(id), `${artifact}.webm`);
 
   async function load(id) {
     try {
@@ -97,10 +115,19 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize) {
 
   async function narrationFile(id, set, filename) {
     const draft = await load(id);
-    if (draft.takeSet !== set || !draft.scenes.some(({ take }) => take?.filename === filename)) {
+    const url = `/api/video-drafts/${id}/audio/${set}/${filename}`;
+    if (!draft.scenes.some(({ take, preview }) => take?.url === url || preview?.narrationUrl === url)) {
       throw new ProjectError(404, 'Narration take not found.');
     }
-    return join(takeDirectory(draft), filename);
+    return join(takeDirectory({ ...draft, takeSet: set }), filename);
+  }
+
+  async function manimFile(id, artifact) {
+    const draft = await load(id);
+    if (!draft.scenes.some(({ preview }) => preview?.artifact === artifact)) {
+      throw new ProjectError(404, 'Manim artifact not found.');
+    }
+    return manimArtifact(id, artifact);
   }
 
   async function update(id, action, body) {
@@ -111,6 +138,8 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize) {
     let changes;
     let wave;
     let filename;
+    let native;
+    let artifact;
     switch (action) {
       case 'research': {
         const result = await generate('research', brief);
@@ -177,6 +206,41 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize) {
         changes = { scenes: draft.scenes.with(body.index, { ...selected, ...sceneFields(fields) }) };
         break;
       }
+      case 'visuals':
+      case 'save-visuals':
+      case 'render-visuals': {
+        const scene = Number.isInteger(body.index) && draft.scenes[body.index];
+        if (!scene || draft.approvedScript === null) throw new ProjectError(404, 'Approved scene not found.');
+        const frames = previewFrames(scene);
+        if (action === 'render-visuals') {
+          if (!scene.visuals) throw new ProjectError(409, 'Save scene source before rendering.');
+          const { revision: sourceRevision, sources } = scene.visuals;
+          if (frames > 9000) throw new ProjectError(422, 'Keep the scene preview at or below 600 seconds.');
+          await checkWeb(sources, frames, 15);
+          const nativeKey = sources.manim.trim() ? createHash('sha256')
+            .update(JSON.stringify([frames, sources.manim])).digest('hex') : null;
+          artifact = nativeKey && nativeKey === scene.preview?.nativeKey ? scene.preview.artifact : null;
+          if (artifact && !(await access(manimArtifact(id, artifact)).then(() => true, () => false))) artifact = null;
+          if (nativeKey && !artifact) {
+            native = await renderManim({ source: sources.manim, frames });
+            if (!Buffer.isBuffer(native) || !native.length) throw new ProjectError(422, 'Manim returned no artifact.');
+            artifact = randomUUID();
+          }
+          const preview = { sourceRevision, sources, frames, fps: 15, nativeKey, artifact,
+            manimUrl: artifact ? `/api/video-drafts/${id}/manim/${artifact}.webm` : null,
+            narrationUrl: scene.take?.url ?? null };
+          changes = { scenes: draft.scenes.with(body.index, { ...scene, preview }) };
+        } else {
+          const source = action === 'save-visuals' ? body.sources : await generate('visuals', {
+            preset, audience, language, narration: scene.narration, goal: scene.goal,
+            directions: { background: scene.background, manim: scene.manim, web: scene.web },
+            frames, fps: 15, narrationSeconds: scene.take?.seconds ?? null,
+          });
+          const visuals = { sources: visualSources(source), revision: randomUUID() };
+          changes = { scenes: draft.scenes.with(body.index, { ...scene, visuals }) };
+        }
+        break;
+      }
       default:
         throw new ProjectError(404, 'Draft action not found.');
     }
@@ -186,11 +250,15 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize) {
         await mkdir(takeDirectory(draft), { recursive: true });
         await writeFile(join(takeDirectory(draft), filename), wave);
       }
+      if (native) {
+        await mkdir(visualDirectory(id), { recursive: true });
+        await writeFile(manimArtifact(id, artifact), native, { flag: 'wx' });
+      }
       return save({ ...draft, ...changes });
     });
     writes = next.catch(() => {});
     return next;
   }
 
-  return { create, load, update, narrationFile };
+  return { create, load, update, narrationFile, manimFile };
 }

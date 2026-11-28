@@ -9,12 +9,14 @@ import { fileURLToPath } from 'node:url';
 
 import { createProjectStore, ProjectError } from './editor-project.mjs';
 import { exportRevision } from './editor-export.mjs';
-import { hookVideo, readHookSource, renderHook as defaultRenderHook } from './editor-hook.mjs';
+import { hookVideo, readHookSource, renderHook as defaultRenderHook, renderInContainer } from './editor-hook.mjs';
 import { audioVideo, prepareAudioVideo, readWave } from './editor-audio.mjs';
 import { normalizeKeyframes } from '../editor/framing.mjs';
 import { createVideoDrafts } from './video-draft.mjs';
 import { generateVideoDraft } from './video-draft-ai.mjs';
 import { listNarrationVoices as defaultListVoices, synthesizeNarration as defaultSynthesizeNarration } from './draft-speech.mjs';
+import { checkDraftWeb } from './draft-web.mjs';
+import { layerFramePolicy } from '../editor/scene-layer.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const editorBuild = join(root, 'editor/dist');
@@ -139,12 +141,16 @@ export function createPreviewServer({
   generateDraft = generateVideoDraft,
   listNarrationVoices = defaultListVoices,
   synthesizeNarration = defaultSynthesizeNarration,
+  renderDraftManim = ({ source, frames }) => renderInContainer(source, { label: 'Manim', args: ['--draft-frames', String(frames)] }),
+  checkDraftLayers = checkDraftWeb,
   renderHook = defaultRenderHook,
 } = {}) {
   const store = createProjectStore(projectDirectory);
-  const videoDrafts = createVideoDrafts(videoDraftDirectory, generateDraft, listNarrationVoices, synthesizeNarration);
+  const videoDrafts = createVideoDrafts(videoDraftDirectory, generateDraft, listNarrationVoices, synthesizeNarration,
+    renderDraftManim, checkDraftLayers);
   let exporting = false;
   let rendering = false;
+  let renderingDraft = false;
   const originalVideo = join(mediaDirectory, videoName);
   const loadPilot = () => pilot(mediaDirectory, projectDirectory, store);
   async function prepareCombination(take, hook, wave) {
@@ -180,8 +186,15 @@ export function createPreviewServer({
           json(response, 200, await videoDrafts.load(id));
         } else if (request.method === 'POST' && (!id || action)) {
           const body = (await readJson(request)) ?? {};
-          const draft = id ? await videoDrafts.update(id, action, body) : await videoDrafts.create(body);
-          json(response, id ? 200 : 201, draft);
+          const render = action === 'render-visuals';
+          if (render && renderingDraft) throw new ProjectError(409, 'A draft scene render is already running.');
+          if (render) renderingDraft = true;
+          try {
+            const draft = id ? await videoDrafts.update(id, action, body) : await videoDrafts.create(body);
+            json(response, id ? 200 : 201, draft);
+          } finally {
+            if (render) renderingDraft = false;
+          }
         } else {
           response.writeHead(405, { Allow: id && !action ? 'GET' : 'POST' }).end();
         }
@@ -320,8 +333,10 @@ export function createPreviewServer({
       const hook = /^\/media\/hook\/([a-f0-9]{32})\.mp4$/.exec(path);
       const audio = /^\/media\/hook-audio\/([a-f0-9]{32})\/(original|[a-f0-9]{32})\.mp4$/.exec(path);
       const narration = /^\/api\/video-drafts\/([a-f0-9-]{36})\/audio\/([a-f0-9-]{36})\/(scene-scene-[1-9][0-9]*\.wav)$/.exec(path);
-      if (narration) requireLocalEditor(request, 'Open Video Studio locally to play narration.');
-      const route = narration ? [await videoDrafts.narrationFile(...narration.slice(1)), 'audio/wav'] : download ? [
+      const manim = /^\/api\/video-drafts\/([a-f0-9-]{36})\/manim\/([a-f0-9-]{36})\.webm$/.exec(path);
+      if (narration || manim) requireLocalEditor(request, 'Open Video Studio locally to play draft media.');
+      const route = manim ? [await videoDrafts.manimFile(...manim.slice(1)), 'video/webm']
+        : narration ? [await videoDrafts.narrationFile(...narration.slice(1)), 'audio/wav'] : download ? [
         join(mediaDirectory, 'exports', download[1], download[2]),
         download[3] === 'mp4' ? 'video/mp4' : 'text/vtt; charset=utf-8',
       ] : asset ? [
@@ -342,8 +357,9 @@ export function createPreviewServer({
       const headers = { 'Content-Type': route[1], 'Content-Length': info.size };
       let range;
       if (download) headers['Content-Disposition'] = `attachment; filename="${download[2]}"`;
-      if (narration) headers['Cache-Control'] = 'no-store';
-      if (route[1] === 'video/mp4' || narration) {
+      if (narration || manim) headers['Cache-Control'] = 'no-store';
+      if (path === '/new-video') headers['Content-Security-Policy'] = layerFramePolicy;
+      if (route[1] === 'video/mp4' || narration || manim) {
         headers['Accept-Ranges'] = 'bytes';
         if (request.headers.range) {
           range = byteRange(request.headers.range, info.size);

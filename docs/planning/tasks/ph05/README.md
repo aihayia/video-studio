@@ -102,6 +102,16 @@ The first take may download model weights. The Vietnamese adapters use the works
 
 The takes are stored under `.local-render/editor/video-drafts/<draft-id>/narration/<take-set>/`. For a matching CLI storyboard and rendered scenes, pass the current take folder to `scripts.assemble_draft_preview --narration-dir`.
 
+### Generate and preview scene visuals
+
+Open **Scene visuals** on a saved scene card. Generate or paste source for the background, Manim, and live web layers, then save and render the preview. The preview covers the scene estimate or the measured narration, whichever is longer.
+
+Manim source uses a `DraftScene` class and runs in the local Docker worker at 360 × 640 and 15 fps. Rebuild the worker after this update. The web layers use the local Chrome configuration and accept self-contained HTML, CSS, SVG, and JavaScript. To animate a web layer, implement `window.drawFrame(frame, fps)`. Scene previews stay available after a failed render.
+
+```powershell
+docker build -f scripts/hook-worker.Dockerfile -t video-studio-hook:local .
+```
+
 ## Start a draft from an article
 
 Give Codex a local UTF-8 article and ask it to draft narration and a scene proposal. Review the adapted narration, then initialize the draft with both files.

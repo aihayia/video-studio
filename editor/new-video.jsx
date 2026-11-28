@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { SceneVisuals } from './scene-visuals.jsx';
 
 const endpoint = '/api/video-drafts';
 const sceneDirections = [
@@ -217,12 +218,19 @@ export function NewVideo() {
           <button disabled={busy || !canNarrate || draft.scenes.every(({ take }) => take)}
             onClick={generateMissing}>Generate missing narration</button>
         </section>}
-        {draft.scenes.map(({ take, ...scene }, index) => <SceneForm key={JSON.stringify(scene)} scene={{ ...scene, take }}
+        {draft.scenes.map(({ take, visuals, preview, ...scene }, index) => <React.Fragment key={scene.id}>
+          <SceneForm key={JSON.stringify(scene)} scene={{ ...scene, take }}
           canNarrate={canNarrate}
           index={index} busy={busy || !approved} onSave={(fields) =>
             perform('scene', fields, 'Saving scene…', `Scene ${index + 1} saved.`)}
           onRegenerate={() => perform('regenerate-scene', { index }, 'Planning scene…', `Scene ${index + 1} updated.`)}
-          onNarrate={() => perform('narrate', { index }, 'Generating narration…', `Scene ${index + 1} narration ready.`)} />)}
+          onNarrate={() => perform('narrate', { index }, 'Generating narration…', `Scene ${index + 1} narration ready.`)} />
+          <SceneVisuals scene={{ ...scene, take, visuals, preview }} index={index}
+            busy={busy || !approved}
+            onGenerate={() => perform('visuals', { index }, 'Generating visual source…', 'Visual source ready for review.')}
+            onSave={(sources) => perform('save-visuals', { index, sources }, 'Saving visual source…', 'Visual source saved.')}
+            onRender={() => perform('render-visuals', { index }, 'Rendering scene preview…', 'Scene preview ready.')} />
+        </React.Fragment>)}
       </>}
     </main>
   );

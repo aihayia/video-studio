@@ -166,11 +166,74 @@ test('the AI adapter requests research with citations and structured script outp
 });
 
 const chrome = process.env.VIDEO_STUDIO_CHROME;
+const realManim = process.env.VIDEO_STUDIO_TEST_HOOK_WORKER === '1';
+test('scene visual previews keep their source revision and reuse unchanged Manim', async (t) => {
+  const sources = { backgroundColor: '#012345', background: '', manim: 'class DraftScene(Scene): pass',
+    web: '<strong>Before</strong>' };
+  let nativeRenders = 0;
+  let start;
+  let release;
+  const started = new Promise((resolve) => { start = resolve; });
+  const url = await serve(t, async (stage) => stage === 'visuals' ? sources : ({ scenes: [
+    { ending: 'First.', goal: 'First', seconds: 1, background: '', manim: 'A dot', web: 'A title' },
+  ] }), { checkDraftLayers: async () => {}, renderDraftManim: async ({ source, frames }) => {
+    nativeRenders++;
+    assert.equal(frames, 15);
+    if (source === 'invalid') throw new Error('render failed');
+    if (source === 'pending') {
+      start();
+      await new Promise((resolve) => { release = resolve; });
+    }
+    return Buffer.from('test native artifact');
+  } });
+  async function post(path, data) {
+    return fetch(url + '/api/video-drafts' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    });
+  }
+  let draft = await (await post('', { content: 'First.', inputType: 'script', preset: 'explainer',
+    audience: 'Beginners', language: 'English', duration: 60 })).json();
+  const id = draft.id;
+  const send = (action, fields) => post(`/${id}/${action}`, { revision: draft.revision, index: 0, ...fields });
+  async function save(action, fields) {
+    const response = await send(action, fields);
+    assert.ok(response.ok, await response.clone().text());
+    draft = await response.json();
+  }
+  await save('approve', { script: 'First.' });
+  await save('scenes');
+  await save('visuals');
+  await save('render-visuals');
+  const first = draft.scenes[0].preview;
+  await save('save-visuals', { sources: { ...sources, web: '<strong>After</strong>' } });
+  assert.deepEqual(draft.scenes[0].preview, first);
+  await save('render-visuals');
+  const next = draft.scenes[0].preview;
+  assert.equal(next.manimUrl, first.manimUrl);
+  assert.equal(next.sources.web, '<strong>After</strong>');
+  assert.notEqual(next.sourceRevision, first.sourceRevision);
+  assert.equal(nativeRenders, 1);
+  assert.equal(await (await fetch(url + next.manimUrl)).text(), 'test native artifact');
+  await save('save-visuals', { sources: { ...sources, manim: 'invalid' } });
+  assert.equal((await send('render-visuals')).status, 500);
+  assert.deepEqual((await (await fetch(url + '/api/video-drafts/' + id)).json()).scenes[0].preview, next);
+  await save('save-visuals', { sources: { ...sources, manim: 'pending' } });
+  const pending = send('render-visuals');
+  await started;
+  await save('save-visuals', { sources: { ...sources, manim: 'new source' } });
+  release();
+  assert.equal((await pending).status, 409);
+  assert.deepEqual((await (await fetch(url + '/api/video-drafts/' + id)).json()).scenes[0].preview, next);
+});
+
 test('New video takes pasted content through script approval and an editable scene plan', { skip: !chrome }, async (t) => {
   const url = await serve(t, async (stage, draft) => {
     if (stage === 'research') return { direction: 'Use a concrete example.',
       sources: [{ url: 'https://example.com/source', title: 'Example source' }] };
     if (stage === 'script') return { script: 'This is the draft.' };
+    if (stage === 'visuals') return { backgroundColor: '#223344', background: '<div>Scene background</div>',
+      manim: realManim ? 'from manim import *\nclass DraftScene(Scene):\n    def construct(self):\n        self.add(Circle(color=RED, fill_opacity=1))\n        self.wait(0.5)\n' : '',
+      web: '<output id="frame"></output><script>window.drawFrame = (frame) => { document.querySelector("output").textContent = frame; };</script>' };
     assert.equal(draft.approvedScript, 'Show the result. Explain it.');
     return { scenes: [
       { ending: 'result.', goal: 'Show a result', seconds: 0.5, background: 'Dark', manim: 'Draw it', web: '' },
@@ -216,4 +279,46 @@ test('New video takes pasted content through script approval and an editable sce
   assert.equal(await scene.getByRole('link', { name: 'Download WAV' }).getAttribute('download'), 'scene-scene-2.wav');
   assert.equal(await scene.getByLabel('Live web').inputValue(), 'Animate the labels');
   assert.equal(await page.getByRole('group', { name: 'Scene 1' }).getByLabel('Manim').inputValue(), 'Draw it');
+  await page.getByText('Scene 1 visuals', { exact: true }).click();
+  await page.getByRole('button', { name: 'Generate visual source' }).first().click();
+  await page.getByText('Visual source ready for review.').waitFor();
+  await page.getByRole('button', { name: 'Render scene preview' }).first().click();
+  await page.getByText('Scene preview ready.').waitFor({ timeout: 25000 });
+  const background = page.frameLocator('iframe[title="Background"]');
+  const live = page.frameLocator('iframe[title="Live web"]');
+  await background.getByText('Scene background').waitFor();
+  await live.getByText('0', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Preview frame').getAttribute('max'), '14');
+  await page.getByRole('button', { name: 'Play scene', exact: true }).click();
+  await page.waitForFunction(() => {
+    const audio = document.querySelector('.draft-scene-preview audio');
+    return audio && !audio.paused && audio.currentTime > 0;
+  });
+  await page.getByRole('button', { name: 'Pause scene', exact: true }).click();
+  await page.getByLabel('Preview frame').fill('10');
+  await live.getByText('10', { exact: true }).waitFor();
+  if (realManim) {
+    await page.waitForFunction(() => {
+      const video = document.querySelector('video[aria-label="Manim layer"]');
+      return video?.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - 0.7) < 0.03;
+    });
+    const pixels = await page.getByLabel('Manim layer').evaluate((video) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+      const context = canvas.getContext('2d');
+      context.drawImage(video, 0, 0);
+      return { corner: context.getImageData(4, 4, 1, 1).data[3],
+        center: context.getImageData(180, 320, 1, 1).data[3] };
+    });
+    assert.deepEqual(pixels, { corner: 0, center: 255 });
+  }
+  await page.getByLabel('Preview frame').fill('3');
+  await live.getByText('3', { exact: true }).waitFor();
+  await page.getByLabel('Live web HTML').first().fill('<script>throw new Error("broken layer");</script>');
+  await page.getByRole('button', { name: 'Save visual source' }).first().click();
+  await page.getByText('Visual source saved.').waitFor();
+  await page.getByRole('button', { name: 'Render scene preview' }).first().click();
+  await page.getByText(/Live web layer failed.*broken layer/).waitFor();
+  await page.getByText(/Earlier preview/).waitFor();
+  await live.getByText('3', { exact: true }).waitFor();
 });
