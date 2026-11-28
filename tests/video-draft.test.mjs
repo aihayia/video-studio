@@ -236,6 +236,33 @@ test('Gallery creates independent visuals and persists selection edits and refer
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   await page.goto(url + '/scene-editor?project=' + draft.id);
+  await page.getByRole('button', { name: 'Gallery', exact: true }).waitFor();
+  assert.equal(await page.getByRole('navigation', { name: 'Library tabs' }).getByRole('button').count(), 5);
+  assert.equal(await page.getByRole('separator').count(), 3);
+  const geometry = await page.evaluate(() => ({
+    timeline: document.querySelector('.scene-editor-timeline').getBoundingClientRect().height,
+    pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
+    width: innerWidth, height: innerHeight,
+  }));
+  assert.ok(geometry.timeline >= geometry.height * .3 && geometry.timeline <= geometry.height * .4);
+  assert.equal(geometry.pageWidth, geometry.width);
+  assert.equal(geometry.pageHeight, geometry.height);
+  assert.equal(await page.getByRole('button', { name: 'Export ↗', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: '+ Add Visual', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Create Manim', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: 'Choose from Gallery', exact: true }).click();
+  await page.getByRole('button', { name: 'Scenes', exact: true }).click();
+  await page.getByRole('button', { name: 'Library scene 1: Scene 1', exact: true }).click();
+  await page.getByRole('button', { name: 'Assets', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Import assets', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: 'Audio Library', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Import audio', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: 'Collapse library', exact: true }).click();
+  await page.getByRole('button', { name: 'Expand library', exact: true }).click();
+  await page.getByRole('separator', { name: 'Library width', exact: true }).focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.getByRole('separator', { name: 'Library width', exact: true }).getAttribute('aria-valuenow'), '316');
+  await page.getByRole('button', { name: 'Gallery', exact: true }).click();
   await page.getByRole('button', { name: 'Add Binary Tree', exact: true }).click();
   await page.locator('iframe[title="Binary Tree layer"][data-ready-frame="0"]').waitFor();
   const screenshot = await page.getByRole('button', { name: 'Select visual Binary Tree', exact: true }).screenshot();
@@ -253,6 +280,11 @@ test('Gallery creates independent visuals and persists selection edits and refer
     'Empty SVG pixels should show the canvas checkerboard, got ' + corner);
   await page.getByLabel('Visual name', { exact: true }).fill('Opening tree');
   await page.getByLabel('Position X', { exact: true }).fill('42');
+  await page.getByRole('button', { name: 'Source Code', exact: true }).click();
+  await page.getByRole('button', { name: 'Expand source editor', exact: true }).click();
+  assert.match(await page.getByLabel('Expanded visual source', { exact: true }).inputValue(), /<svg/);
+  await page.getByRole('button', { name: 'Close source editor', exact: true }).click();
+  await page.getByRole('button', { name: 'Transform', exact: true }).click();
   await page.getByRole('button', { name: 'Add Binary Tree', exact: true }).click();
   assert.equal(await page.getByLabel('Visual name', { exact: true }).inputValue(), 'Binary Tree');
   const secondCanvas = page.getByRole('button', { name: 'Select visual Binary Tree', exact: true });
@@ -264,7 +296,7 @@ test('Gallery creates independent visuals and persists selection edits and refer
   assert.notEqual(await page.getByLabel('Position X', { exact: true }).inputValue(), '60');
   await page.getByRole('button', { name: 'Timeline visual Opening tree', exact: true }).click();
   assert.equal(await page.getByLabel('Visual name', { exact: true }).inputValue(), 'Opening tree');
-  await page.getByRole('button', { name: 'Layers', exact: true }).click();
+  await page.getByRole('button', { name: 'Project Visuals', exact: true }).click();
   await page.getByRole('button', { name: 'Select layer Opening tree', exact: true }).click();
   assert.equal(await page.getByLabel('Position X', { exact: true }).inputValue(), '42');
   await page.getByRole('button', { name: 'Locked Opening tree', exact: true }).click();
@@ -278,7 +310,7 @@ test('Gallery creates independent visuals and persists selection edits and refer
   await page.getByRole('button', { name: 'Save project', exact: true }).click();
   await page.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
   await page.reload();
-  await page.getByRole('button', { name: 'Layers', exact: true }).click();
+  await page.getByRole('button', { name: 'Project Visuals', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: /^Select layer / }).count(), 2);
   await page.getByRole('button', { name: 'Select layer Opening tree', exact: true }).click();
   assert.equal(await page.getByLabel('Position X', { exact: true }).inputValue(), '42');
@@ -291,6 +323,10 @@ test('Gallery creates independent visuals and persists selection edits and refer
   await page.getByRole('button', { name: 'Add Counter', exact: true }).click();
   await page.getByRole('button', { name: 'Next frame', exact: true }).click();
   await page.frameLocator('iframe[title="Counter layer"]').locator('output').filter({ hasText: /^1$/ }).waitFor();
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await page.waitForFunction(() => Number(document.querySelector('[aria-label="Project playhead"]').getAttribute('aria-valuenow')) >= 3);
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  assert.ok(Number(await page.getByRole('slider', { name: 'Project playhead' }).getAttribute('aria-valuenow')) >= 3);
 });
 test('Scene Manager synchronizes selection, saves names and handles stale tabs', { skip: !chrome }, async (t) => {
   const url = await serve(t, async () => ({ scenes: [

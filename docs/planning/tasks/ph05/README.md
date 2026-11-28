@@ -10,6 +10,20 @@ The [first Stage A slice](open-draft-in-editor/plan.md) adds **Open Editor** to 
 
 [Implementation roadmap](../../implementation-plan.md)
 
+The editor layout now follows [editor-layout.md](../../../../editor-layout.md): full-screen toolbar, resizable/collapsible library and Inspector, five library tabs, a central canvas toolbar and visual playback controls, contextual Inspector tabs with an expanded source editor, and a resizable Global Timeline with separate visual/audio lanes. The top scene list stays removed; scenes are available in the left Scenes tab and timeline. Existing Gallery placement, transforms, source editing, scene navigation and revision-checked saving remain connected. Future backend controls are disabled rather than producing mock results.
+
+| Remaining editor integration | Acceptance | Status |
+|---|---|---|
+| Project-level visuals and tracks | Visuals span scene boundaries with absolute timing; scene deletion never silently deletes a spanning visual. Define migration from the current scene-owned instances. | Next backend task |
+| Shared actions and project settings | Validated user/AI actions, Undo/Redo, project settings and scene operations persist without stale overwrites. | Planned |
+| Canvas tools and native rendering | Manim alpha, backgrounds/media, resize/rotate, grouping, snapping and selective artifact reuse. | Planned |
+| Clip editing and animation | Move/trim/split across tracks/scenes; source timing, playback rate, keyframes and schema-driven parameters. | Planned |
+| Assets, templates and audio | Import/reuse, Save to Gallery, waveforms and mixing with project/scene audio anchors. | Planned |
+| AI and source tools | Scoped proposals, references, Accept/Reject/Undo and native render progress through the existing providers. | Planned |
+| Shared preview/export | One global frame evaluator and audio mix for preview and saved-revision export. | Planned |
+
+The [editor integration plan](hybrid-layer-editor/plan.md) records dependencies and the remaining contract change. Empty audio lanes are layout placeholders; audio playback, global timing and export of these edits are not implemented yet.
+
 The Scene Manager now includes a searchable SVG/HTML Gallery with seven project-authored templates. Add or drop a template onto the transparent canvas to create an independent instance. Canvas, Layers and per-visual timeline clips share selection with the Inspector. Position, dimensions, scale, rotation, opacity, stacking, visibility, lock, source and scene-local frame timing are saved with the revision-checked project. JavaScript and CSS animations seek through the existing sandboxed Web layer runtime. AI reference choices are saved separately and do not create visuals; consuming those references in an AI proposal, Manim instances and exporting the edited composition remain future slices.
 
 | Task | Depends on | Acceptance | Status |

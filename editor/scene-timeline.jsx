@@ -2,6 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 
 import { getTimelineMajorTickInterval } from './timeline-ruler.mjs';
 
+const trackHeaderWidth = 170;
+
+function TrackHeader({ name, kind }) {
+  return <div className="scene-timeline-track-label"><div className="track-label-top"><span>{name}</span>
+    <div className="track-controls">{[['◉', 'Visibility'], ['♧', 'Lock'], ['S', 'Solo'], ['⋯', 'Track options']].map(([icon, label]) =>
+      <button key={label} disabled aria-label={name + ' ' + label} title="Track controls will be connected with global tracks">{icon}</button>)}</div>
+  </div><span className="track-kind">{kind}</span></div>;
+}
+
 export function frameTimecode(frame, fps) {
   const seconds = Math.floor(frame / fps);
   return [Math.floor(seconds / 60), seconds % 60, frame % fps]
@@ -14,7 +23,7 @@ export function SceneTimeline({ scenes, titles, fps, ranges, selected, frame, on
   const [width, setWidth] = useState(800);
   const [zoom, setZoom] = useState(1);
   const total = ranges.at(-1).end;
-  const contentWidth = Math.max(1, width - 120) * zoom;
+  const contentWidth = Math.max(1, width - trackHeaderWidth) * zoom;
   const pixelsPerFrame = contentWidth / total;
   const step = Math.max(1, Math.round(getTimelineMajorTickInterval(total / fps, pixelsPerFrame * fps, fps) * fps));
   const ticks = Array.from({ length: Math.floor(total / step) + 1 }, (_, index) => index * step);
@@ -33,17 +42,15 @@ export function SceneTimeline({ scenes, titles, fps, ranges, selected, frame, on
 
   return <section className="scene-editor-timeline" aria-label="Project timeline">
     <div className="scene-timeline-toolbar">
-      <h2>Project timeline</h2>
-      <div className="scene-timeline-transport">
-        <button aria-label="Previous frame" disabled={frame === 0} onClick={() => onSeek(frame - 1)}>‹</button>
-        <output aria-label="Project timecode">{frameTimecode(frame, fps)}</output>
-        <button aria-label="Next frame" disabled={frame === total - 1} onClick={() => onSeek(frame + 1)}>›</button>
-      </div>
+      <h2>Global timeline</h2>
+      <div className="timeline-edit-tools">{['+ Track', '+ Visual', '+ Audio', 'Split', 'Delete', 'Duplicate', 'Snap', 'Ripple', 'Loop Region'].map((name) =>
+        <button key={name} disabled title="Planned — timeline editing integration follows the layout">{name}</button>)}</div>
       <label>Timeline zoom<input aria-label="Timeline zoom" type="range" min="1" max="8" step="0.5"
         value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
+      <button onClick={() => setZoom(1)}>Fit timeline</button>
     </div>
     <div className="scene-timeline-scroll" ref={viewport}>
-      <div className="scene-timeline-content" style={{ width: contentWidth + 120, gridAutoRows: '44px' }}>
+      <div className="scene-timeline-content" style={{ width: contentWidth + trackHeaderWidth, gridTemplateColumns: trackHeaderWidth + 'px 1fr', gridAutoRows: '44px' }}>
         <div className="scene-timeline-track-label">Time</div>
         <div className="scene-time-ruler" role="slider" tabIndex={0} aria-label="Project playhead"
           aria-valuemin={0} aria-valuemax={total - 1} aria-valuenow={frame}
@@ -58,7 +65,7 @@ export function SceneTimeline({ scenes, titles, fps, ranges, selected, frame, on
             {frameTimecode(tick, fps)}
           </span>)}
         </div>
-        <div className="scene-timeline-track-label">Scenes</div>
+        <div className="scene-timeline-track-label">Scenes <span className="track-kind">SCRIPT RANGES</span></div>
         <div className="scene-timeline-lane">
           {scenes.map((scene, index) => <button key={scene.id} aria-pressed={selected === index}
             style={{ left: ranges[index].start * pixelsPerFrame, width: scene.durationFrames * pixelsPerFrame }}
@@ -70,7 +77,7 @@ export function SceneTimeline({ scenes, titles, fps, ranges, selected, frame, on
         {visuals.map((visual) => {
           const sceneIndex = scenes.findIndex(({ id }) => id === visual.sceneId);
           return <React.Fragment key={visual.id}>
-            <div className="scene-timeline-track-label">{visual.engine} · {visual.name}</div>
+            <TrackHeader name={visual.name} kind={'VISUAL · ' + visual.engine} />
             <div className="scene-timeline-lane">
               <button aria-label={'Timeline visual ' + visual.name} aria-pressed={selectedVisual === visual.id}
                 style={{ left: (ranges[sceneIndex].start + visual.startFrame) * pixelsPerFrame,
@@ -81,7 +88,13 @@ export function SceneTimeline({ scenes, titles, fps, ranges, selected, frame, on
             </div>
           </React.Fragment>;
         })}
-        <div className="scene-timeline-playhead" style={{ left: 120 + frame * pixelsPerFrame }} aria-hidden="true" />
+        {!visuals.length && <><TrackHeader name="Visual 01" kind="VISUAL TRACK" />
+          <div className="scene-timeline-lane empty-timeline-lane">Add a visual from Gallery to get started</div></>}
+        {['Voiceover', 'Music', 'Sound FX', 'Ambient'].map((name) => <React.Fragment key={name}>
+          <TrackHeader name={'♫ ' + name} kind="AUDIO TRACK" />
+          <div className="scene-timeline-lane empty-timeline-lane" aria-label={name + ' track'}>No clips · Audio integration planned</div>
+        </React.Fragment>)}
+        <div className="scene-timeline-playhead" style={{ left: trackHeaderWidth + frame * pixelsPerFrame }} aria-hidden="true" />
       </div>
     </div>
     <footer className="scene-timeline-footer">Frame {frame} / {total - 1} · {fps} fps</footer>

@@ -7,6 +7,7 @@ import { NewVideo } from './new-video.jsx';
 import { SceneManager } from './scene-manager.jsx';
 import { DraftCapture } from './scene-visuals.jsx';
 import './editor.css';
+import './editor-layout.css';
 
 async function loadProject(signal) {
   const response = await fetch('/pilot', { signal });
