@@ -93,8 +93,11 @@ main { max-width: 1496px; margin: auto; padding: 22px clamp(16px, 4vw, 52px) 32p
 .scene-preview-stage { position: relative; width: min(100%, 360px); aspect-ratio: 9 / 16; overflow: hidden; background: #101416; }
 .scene-preview-layers { position: absolute; width: 360px; height: 640px; transform-origin: top left; }
 .scene-preview-layers :is(iframe, video) { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; }
+/* Match the sandbox document so Chromium keeps the iframe canvas transparent. */
+.scene-preview-layers iframe { color-scheme: light; }
 .scene-preview-layers video { background: transparent; }
 .scene-layer-error { position: relative; z-index: 1; color: #ffadad; background: #16191d; }
+.draft-export-result video { display: block; width: min(100%, 360px); margin-bottom: 8px; background: #101416; }
 .project-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
 h1 { font-size: clamp(25px, 3.4vw, 34px); line-height: 1; margin: 0; letter-spacing: -.035em; }
 .project-heading p { margin: 6px 0 0; }

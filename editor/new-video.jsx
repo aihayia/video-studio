@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { SceneVisuals } from './scene-visuals.jsx';
+import { draftExportIssues } from './draft-export-state.mjs';
 
 const endpoint = '/api/video-drafts';
 const sceneDirections = [
@@ -146,6 +147,7 @@ export function NewVideo() {
 
   const approved = draft?.approvedScript != null && script === draft.approvedScript;
   const canNarrate = approved && Boolean(voices.find(({ id }) => id === draft?.voice)?.available);
+  const exportIssues = draft ? draftExportIssues(draft) : [];
   return (
     <main className="video-intake">
       <div className="project-heading">
@@ -231,6 +233,18 @@ export function NewVideo() {
             onSave={(sources) => perform('save-visuals', { index, sources }, 'Saving visual source…', 'Visual source saved.')}
             onRender={() => perform('render-visuals', { index }, 'Rendering scene preview…', 'Scene preview ready.')} />
         </React.Fragment>)}
+        <section className="intake-panel">
+          <h2>Draft export</h2>
+          {exportIssues.length > 0 && <ul>{exportIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul>}
+          <button disabled={busy || !approved || Boolean(exportIssues.length)}
+            onClick={() => perform('export', {}, 'Exporting draft…', 'Draft MP4 ready.')}>Export draft MP4</button>
+          {draft.export && <div className="draft-export-result">
+            <p>{draft.export.revision === draft.revision ? 'Saved revision' : 'Earlier export'} · {draft.export.revision.slice(0, 8)}</p>
+            <video key={draft.export.id} aria-label="Exported draft video" controls playsInline
+              preload="metadata" src={draft.export.url} />
+            <a href={draft.export.url} download="video-draft.mp4">Download draft MP4</a>
+          </div>}
+        </section>
       </>}
     </main>
   );

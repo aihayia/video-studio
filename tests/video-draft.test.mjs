@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 
 import { createPreviewServer } from '../scripts/preview-editor.mjs';
 import { generateVideoDraft } from '../scripts/video-draft-ai.mjs';
+import { findFFmpeg } from '../scripts/editor-export.mjs';
+
+const run = promisify(execFile);
 
 async function serve(t, generateDraft, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'video-drafts-'));
@@ -21,7 +26,7 @@ async function serve(t, generateDraft, options = {}) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-function oneSecondWave() {
+function oneSecondWave(frequency = 0) {
   const wave = Buffer.alloc(44 + 16000);
   wave.write('RIFF', 0); wave.writeUInt32LE(wave.length - 8, 4);
   wave.write('WAVEfmt ', 8); wave.writeUInt32LE(16, 16);
@@ -29,6 +34,9 @@ function oneSecondWave() {
   wave.writeUInt32LE(8000, 24); wave.writeUInt32LE(16000, 28);
   wave.writeUInt16LE(2, 32); wave.writeUInt16LE(16, 34);
   wave.write('data', 36); wave.writeUInt32LE(16000, 40);
+  for (let index = 0; frequency && index < 8000; index++) {
+    wave.writeInt16LE(Math.round(12000 * Math.sin(2 * Math.PI * frequency * index / 8000)), 44 + 2 * index);
+  }
   return wave;
 }
 
@@ -166,6 +174,59 @@ test('the AI adapter requests research with citations and structured script outp
 });
 
 const chrome = process.env.VIDEO_STUDIO_CHROME;
+test('draft export requires saved previews and preserves the successful MP4 after a stale run', async (t) => {
+  let begin;
+  let release;
+  const exporting = new Promise((resolve) => { begin = resolve; });
+  let exports = 0;
+  const url = await serve(t, async () => ({ scenes: [
+    { ending: 'Ready.', goal: 'Explain', seconds: 1, background: '', manim: '', web: '' },
+  ] }), {
+    listNarrationVoices: async () => [{ id: 'kokoro', available: true }],
+    synthesizeNarration: async () => oneSecondWave(),
+    exportDraft: async ({ output }) => {
+      if (++exports === 2) {
+        begin();
+        await new Promise((resolve) => { release = resolve; });
+      }
+      if (exports === 3) throw new Error('Capture failed');
+      await writeFile(output, `export ${exports}`);
+    },
+  });
+  const post = (path, body) => fetch(url + '/api/video-drafts' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  let draft = await (await post('', { content: 'Ready.', inputType: 'script', preset: 'explainer',
+    audience: 'Beginners', language: 'English', duration: 60 })).json();
+  const path = '/' + draft.id;
+  const act = (action, values) => post(path + '/' + action, { revision: draft.revision, index: 0, ...values });
+  const save = async (action, values) => {
+    const response = await act(action, values);
+    assert.ok(response.ok, await response.clone().text());
+    draft = await response.json();
+  };
+  await save('approve', { script: draft.script });
+  await save('scenes');
+  const missing = await act('export');
+  assert.equal(missing.status, 422);
+  assert.match((await missing.json()).error, /Scene 1.*narration.*preview/i);
+  await save('voice', { voice: 'kokoro' });
+  await save('narrate');
+  await save('save-visuals', { sources: { backgroundColor: '#112233', background: '', manim: '', web: '' } });
+  await save('render-visuals');
+  await save('export');
+  const published = draft.export;
+  assert.equal(published.revision, draft.revision);
+  const inFlight = act('export');
+  await exporting;
+  await save('save-visuals', { sources: { backgroundColor: '#332211', background: '', manim: '', web: '' } });
+  release();
+  assert.equal((await inFlight).status, 409);
+  assert.equal(await (await fetch(url + published.url)).text(), 'export 1');
+  await save('render-visuals');
+  assert.equal((await act('export')).status, 500);
+  assert.equal(await (await fetch(url + published.url)).text(), 'export 1');
+});
 const realManim = process.env.VIDEO_STUDIO_TEST_HOOK_WORKER === '1';
 test('scene visual previews keep their source revision and reuse unchanged Manim', async (t) => {
   const sources = { backgroundColor: '#012345', background: '', manim: 'class DraftScene(Scene): pass',
@@ -227,21 +288,24 @@ test('scene visual previews keep their source revision and reuse unchanged Manim
 });
 
 test('New video takes pasted content through script approval and an editable scene plan', { skip: !chrome }, async (t) => {
+  const web = '<output></output><div id="overlay" style="position:absolute;left:170px;top:310px;width:20px;height:20px"></div>' +
+    '<script>window.drawFrame = (frame) => { document.querySelector("output").textContent = frame;' +
+    'document.querySelector("#overlay").style.background = frame === 14 ? "#00ff00" : "#ff00ff"; };</script>';
   const url = await serve(t, async (stage, draft) => {
     if (stage === 'research') return { direction: 'Use a concrete example.',
       sources: [{ url: 'https://example.com/source', title: 'Example source' }] };
     if (stage === 'script') return { script: 'This is the draft.' };
     if (stage === 'visuals') return { backgroundColor: '#223344', background: '<div>Scene background</div>',
       manim: realManim ? 'from manim import *\nclass DraftScene(Scene):\n    def construct(self):\n        self.add(Circle(color=RED, fill_opacity=1))\n        self.wait(0.5)\n' : '',
-      web: '<output id="frame"></output><script>window.drawFrame = (frame) => { document.querySelector("output").textContent = frame; };</script>' };
+      web };
     assert.equal(draft.approvedScript, 'Show the result. Explain it.');
     return { scenes: [
       { ending: 'result.', goal: 'Show a result', seconds: 0.5, background: 'Dark', manim: 'Draw it', web: '' },
-      { ending: 'it.', goal: 'Explain the result', seconds: 4, background: 'Dark', manim: '', web: 'Add labels' },
+      { ending: 'it.', goal: 'Explain the result', seconds: 1.5, background: 'Dark', manim: '', web: 'Add labels' },
     ] };
   }, {
     listNarrationVoices: async () => [{ id: 'kokoro', label: 'Kokoro', language: 'English', available: true }],
-    synthesizeNarration: async () => oneSecondWave(),
+    synthesizeNarration: async ({ text }) => oneSecondWave(text.includes('Show') ? 440 : 880),
   });
   const browser = await chromium.launch({ executablePath: chrome });
   t.after(() => browser.close());
@@ -321,4 +385,81 @@ test('New video takes pasted content through script approval and an editable sce
   await page.getByText(/Live web layer failed.*broken layer/).waitFor();
   await page.getByText(/Earlier preview/).waitFor();
   await live.getByText('3', { exact: true }).waitFor();
+
+  const exportButton = page.getByRole('button', { name: 'Export draft MP4' });
+  assert.equal(await exportButton.isDisabled(), true);
+  await page.getByText('Scene 2 needs a current visual preview.').waitFor();
+  await page.getByLabel('Live web HTML').first().fill(web);
+  await page.getByRole('button', { name: 'Save visual source' }).first().click();
+  await page.getByText('Visual source saved.').waitFor();
+  await page.getByRole('button', { name: 'Render scene preview' }).first().click();
+  await page.getByText('Scene preview ready.').waitFor();
+  await page.getByText('Scene 2 visuals', { exact: true }).click();
+  await page.getByLabel('Background color').nth(1).fill('#2244cc');
+  await page.getByRole('button', { name: 'Save visual source' }).nth(1).click();
+  await page.getByText('Visual source saved.').waitFor();
+  await page.getByRole('button', { name: 'Render scene preview' }).nth(1).click();
+  await page.getByText('Scene preview ready.').waitFor();
+  await page.getByLabel('Preview frame').first().fill('14');
+  await live.getByText('14', { exact: true }).waitFor();
+  const previewColors = [];
+  for (const stage of await page.locator('.scene-preview-stage').all()) {
+    const screenshot = await stage.screenshot();
+    previewColors.push(await page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + data;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      return Array.from(context.getImageData(180, 320, 1, 1).data).slice(0, 3);
+    }, screenshot.toString('base64')));
+  }
+  const exportResponse = page.waitForResponse((response) => response.url().endsWith('/export'), { timeout: 90000 });
+  await exportButton.click();
+  const exportResult = await exportResponse;
+  assert.equal(exportResult.status(), 200, await exportResult.text());
+  await page.getByText('Draft MP4 ready.').waitFor();
+  const link = page.getByRole('link', { name: 'Download draft MP4' });
+  const mp4 = new URL(await link.getAttribute('href'), url).href;
+  const exported = page.getByLabel('Exported draft video');
+  await exported.evaluate(async (video) => { await video.play(); video.pause(); });
+  assert.ok(Math.abs(await exported.evaluate((video) => video.duration) - 38 / 15) < 0.000001);
+  const [ffmpeg, ffprobe] = await findFFmpeg(process.cwd());
+  const { stdout: metadata } = await run(ffprobe, ['-v', 'error', '-select_streams', 'v:0',
+    '-show_entries', 'stream=width,height,avg_frame_rate,nb_frames', '-of', 'json', mp4]);
+  assert.deepEqual(JSON.parse(metadata).streams, [{ width: 360, height: 640, avg_frame_rate: '15/1', nb_frames: '38' }]);
+  async function pixels(x, y) {
+    const { stdout } = await run(ffmpeg, ['-v', 'error', '-i', mp4, '-vf',
+      `select=eq(n\\,14)+eq(n\\,15),crop=2:2:${x}:${y},format=rgb24`, '-an',
+      '-fps_mode', 'passthrough', '-threads:v', '1', '-f', 'rawvideo', 'pipe:1'],
+    { encoding: 'buffer' });
+    assert.equal(stdout.length, 24);
+    return [Array.from(stdout.subarray(0, 3)), Array.from(stdout.subarray(12, 15))];
+  }
+  const near = (actual, expected) => actual.every((value, index) => Math.abs(value - expected[index]) < 15);
+  const [first, second] = await pixels(180, 320);
+  assert.ok(near(first, previewColors[0]), `first scene export ${first} versus preview ${previewColors[0]}`);
+  assert.ok(near(second, previewColors[1]), `second scene export ${second} versus preview ${previewColors[1]}`);
+  assert.ok(near(first, [0, 255, 0]), first.join(','));
+  assert.ok(near(second, [34, 68, 204]), second.join(','));
+  const [backgroundColor] = await pixels(300, 600);
+  assert.ok(near(backgroundColor, [34, 51, 68]), backgroundColor.join(','));
+  if (realManim) {
+    const [native] = await pixels(194, 320);
+    assert.ok(native[0] > 150 && native[0] > native[1] + 35, native.join(','));
+  }
+  const { stdout: pcm } = await run(ffmpeg, ['-v', 'error', '-i', mp4, '-vn',
+    '-af', 'aresample=8000', '-f', 's16le', 'pipe:1'], { encoding: 'buffer' });
+  function crossings(start) {
+    let count = 0;
+    for (let index = start + 1; index < start + 800; index++) {
+      if ((pcm.readInt16LE(index * 2) >= 0) !== (pcm.readInt16LE((index - 1) * 2) >= 0)) count++;
+    }
+    return count;
+  }
+  assert.ok(Math.abs(crossings(2400) - 88) < 6);
+  assert.ok(Math.abs(crossings(10400) - 176) < 6);
 });

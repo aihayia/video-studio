@@ -30,9 +30,13 @@ export function findChrome() {
     join(process.env.ProgramFiles ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')]);
 }
 
+export function findPython(root) {
+  return findTool([process.env.VIDEO_STUDIO_PYTHON, join(root, '.local-render/venv/Scripts/python.exe')]);
+}
+
 async function toolchain(root) {
   const [python, chrome, [ffmpeg, ffprobe]] = await Promise.all([
-    findTool([process.env.VIDEO_STUDIO_PYTHON, join(root, '.local-render/venv/Scripts/python.exe')]),
+    findPython(root),
     findChrome(),
     findFFmpeg(root),
   ]);

@@ -112,6 +112,10 @@ Manim source uses a `DraftScene` class and runs in the local Docker worker at 36
 docker build -f scripts/hook-worker.Dockerfile -t video-studio-hook:local .
 ```
 
+### Export the draft MP4
+
+Generate narration and render a current preview for each scene. Select **Export draft MP4** to join the scenes in storyboard order at 360 × 640 and 15 fps. The draft page lists any scenes that still need narration or a current preview. When export finishes, play or download it from the same page. An earlier export remains playable if a new attempt fails or the draft changes during export.
+
 ## Start a draft from an article
 
 Give Codex a local UTF-8 article and ask it to draft narration and a scene proposal. Review the adapted narration, then initialize the draft with both files.

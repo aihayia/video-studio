@@ -3,7 +3,7 @@ export const layerFramePolicy = "frame-src 'none'; object-src 'none'; base-uri '
 export function layerDocument(source) {
   return `<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'">
-<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}</style>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;color-scheme:light}</style>
 <script>
 let layerError = '';
 window.addEventListener('error', (event) => { layerError = event.message || 'Layer resource failed'; });
@@ -32,7 +32,7 @@ window.addEventListener('message', async (event) => {
     const { frame, fps } = pendingFrame;
     pendingFrame = null;
     const error = await window.studioDrawFrame(frame, fps);
-    parent.postMessage({ type: 'studio-layer', error }, '*');
+    parent.postMessage({ type: 'studio-layer', frame, error }, '*');
   }
   drawing = false;
 });

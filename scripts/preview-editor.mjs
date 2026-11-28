@@ -17,6 +17,7 @@ import { generateVideoDraft } from './video-draft-ai.mjs';
 import { listNarrationVoices as defaultListVoices, synthesizeNarration as defaultSynthesizeNarration } from './draft-speech.mjs';
 import { checkDraftWeb } from './draft-web.mjs';
 import { layerFramePolicy } from '../editor/scene-layer.mjs';
+import { buildDraftExport } from './draft-export.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const editorBuild = join(root, 'editor/dist');
@@ -143,14 +144,16 @@ export function createPreviewServer({
   synthesizeNarration = defaultSynthesizeNarration,
   renderDraftManim = ({ source, frames }) => renderInContainer(source, { label: 'Manim', args: ['--draft-frames', String(frames)] }),
   checkDraftLayers = checkDraftWeb,
+  exportDraft = (options) => buildDraftExport({ root, ...options }),
   renderHook = defaultRenderHook,
 } = {}) {
   const store = createProjectStore(projectDirectory);
   const videoDrafts = createVideoDrafts(videoDraftDirectory, generateDraft, listNarrationVoices, synthesizeNarration,
-    renderDraftManim, checkDraftLayers);
+    renderDraftManim, checkDraftLayers, exportDraft);
   let exporting = false;
   let rendering = false;
   let renderingDraft = false;
+  let exportingDraft = false;
   const originalVideo = join(mediaDirectory, videoName);
   const loadPilot = () => pilot(mediaDirectory, projectDirectory, store);
   async function prepareCombination(take, hook, wave) {
@@ -164,6 +167,7 @@ export function createPreviewServer({
     ['/media/video', [join(mediaDirectory, videoName), 'video/mp4']],
   ]);
   routes.set('/new-video', routes.get('/'));
+  routes.set('/draft-capture', routes.get('/'));
   if (draftPreviewDirectory) {
     routes.set('/draft-preview', routes.get('/'));
     for (const [path, filename, type] of draftMedia) {
@@ -173,6 +177,7 @@ export function createPreviewServer({
   return createServer(async (request, response) => {
     try {
       const path = new URL(request.url, 'http://127.0.0.1').pathname;
+      if (path === '/draft-capture') requireLocalEditor(request, 'Open Video Studio locally to capture a draft.');
       if (path === '/api/narration-voices' && request.method === 'GET') {
         requireLocalEditor(request, 'Open Video Studio locally to access narration voices.');
         json(response, 200, await listNarrationVoices());
@@ -187,13 +192,18 @@ export function createPreviewServer({
         } else if (request.method === 'POST' && (!id || action)) {
           const body = (await readJson(request)) ?? {};
           const render = action === 'render-visuals';
+          const exportVideo = action === 'export';
           if (render && renderingDraft) throw new ProjectError(409, 'A draft scene render is already running.');
+          if (exportVideo && exportingDraft) throw new ProjectError(409, 'A draft export is already running.');
           if (render) renderingDraft = true;
+          if (exportVideo) exportingDraft = true;
           try {
-            const draft = id ? await videoDrafts.update(id, action, body) : await videoDrafts.create(body);
+            const origin = `http://127.0.0.1:${request.socket.localPort}`;
+            const draft = id ? await videoDrafts.update(id, action, body, origin) : await videoDrafts.create(body);
             json(response, id ? 200 : 201, draft);
           } finally {
             if (render) renderingDraft = false;
+            if (exportVideo) exportingDraft = false;
           }
         } else {
           response.writeHead(405, { Allow: id && !action ? 'GET' : 'POST' }).end();
@@ -334,8 +344,10 @@ export function createPreviewServer({
       const audio = /^\/media\/hook-audio\/([a-f0-9]{32})\/(original|[a-f0-9]{32})\.mp4$/.exec(path);
       const narration = /^\/api\/video-drafts\/([a-f0-9-]{36})\/audio\/([a-f0-9-]{36})\/(scene-scene-[1-9][0-9]*\.wav)$/.exec(path);
       const manim = /^\/api\/video-drafts\/([a-f0-9-]{36})\/manim\/([a-f0-9-]{36})\.webm$/.exec(path);
-      if (narration || manim) requireLocalEditor(request, 'Open Video Studio locally to play draft media.');
-      const route = manim ? [await videoDrafts.manimFile(...manim.slice(1)), 'video/webm']
+      const draftExport = /^\/api\/video-drafts\/([a-f0-9-]{36})\/exports\/([a-f0-9-]{36})\.mp4$/.exec(path);
+      if (narration || manim || draftExport) requireLocalEditor(request, 'Open Video Studio locally to play draft media.');
+      const route = draftExport ? [await videoDrafts.exportFile(...draftExport.slice(1)), 'video/mp4']
+        : manim ? [await videoDrafts.manimFile(...manim.slice(1)), 'video/webm']
         : narration ? [await videoDrafts.narrationFile(...narration.slice(1)), 'audio/wav'] : download ? [
         join(mediaDirectory, 'exports', download[1], download[2]),
         download[3] === 'mp4' ? 'video/mp4' : 'text/vtt; charset=utf-8',
@@ -346,7 +358,7 @@ export function createPreviewServer({
         : audio ? [audioVideo(projectDirectory, audio[1], audio[2]), 'video/mp4'] : routes.get(path);
       const info = route && await fileInfo(route[0]);
       if (!info) {
-        if (path === '/' || path === '/new-video' || (path === '/draft-preview' && draftPreviewDirectory)) {
+        if (path === '/' || path === '/new-video' || path === '/draft-capture' || (path === '/draft-preview' && draftPreviewDirectory)) {
           response.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
             .end('Editor build missing. Run npm ci and npm run build from the repository root.');
           return;
@@ -357,8 +369,8 @@ export function createPreviewServer({
       const headers = { 'Content-Type': route[1], 'Content-Length': info.size };
       let range;
       if (download) headers['Content-Disposition'] = `attachment; filename="${download[2]}"`;
-      if (narration || manim) headers['Cache-Control'] = 'no-store';
-      if (path === '/new-video') headers['Content-Security-Policy'] = layerFramePolicy;
+      if (narration || manim || draftExport) headers['Cache-Control'] = 'no-store';
+      if (path === '/new-video' || path === '/draft-capture') headers['Content-Security-Policy'] = layerFramePolicy;
       if (route[1] === 'video/mp4' || narration || manim) {
         headers['Accept-Ranges'] = 'bytes';
         if (request.headers.range) {

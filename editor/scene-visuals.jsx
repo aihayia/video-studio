@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 import { layerDocument } from './scene-layer.mjs';
+import { currentScenePreview } from './draft-export-state.mjs';
 
 const emptySources = { backgroundColor: '', background: '', manim: '', web: '' };
 const fields = [
@@ -10,6 +11,7 @@ const fields = [
 function LiveLayer({ label, source, frame, fps }) {
   const iframe = useRef(null);
   const [error, setError] = useState('');
+  const [readyFrame, setReadyFrame] = useState(null);
   const document = useMemo(() => layerDocument(source), [source]);
   const draw = () => iframe.current?.contentWindow?.postMessage({ type: 'studio-frame', frame, fps }, '*');
 
@@ -17,6 +19,7 @@ function LiveLayer({ label, source, frame, fps }) {
     const receive = (event) => {
       if (event.source === iframe.current?.contentWindow && event.data?.type === 'studio-layer') {
         setError(typeof event.data.error === 'string' ? event.data.error.slice(0, 500) : '');
+        setReadyFrame(Number.isInteger(event.data.frame) ? event.data.frame : null);
       }
     };
     window.addEventListener('message', receive);
@@ -25,27 +28,61 @@ function LiveLayer({ label, source, frame, fps }) {
   useEffect(draw, [frame, fps, document]);
 
   return <>
-    <iframe ref={iframe} title={label} sandbox="allow-scripts" srcDoc={document} onLoad={draw} />
+    <iframe ref={iframe} title={label} sandbox="allow-scripts" srcDoc={document} onLoad={draw} data-ready-frame={readyFrame} />
     {error && <p className="scene-layer-error" role="alert">{label} layer: {error}</p>}
   </>;
 }
 
-function ScenePreview({ preview, stale }) {
-  const { sources, fps, frames, manimUrl, narrationUrl, sourceRevision } = preview;
+function SceneStage({ preview, frame, captureId }) {
+  const { sources, fps, manimUrl } = preview;
   const stage = useRef(null);
   const video = useRef(null);
-  const audio = useRef(null);
   const [scale, setScale] = useState(1);
-  const [frame, setFrame] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [audioError, setAudioError] = useState('');
-  const playFrom = useRef(0);
+  const [mediaError, setMediaError] = useState(false);
 
   useEffect(() => {
     const resize = new ResizeObserver(([entry]) => setScale(entry.contentRect.width / 360));
     resize.observe(stage.current);
     return () => resize.disconnect();
   }, []);
+
+  function seekManim() {
+    if (video.current?.readyState) video.current.currentTime = (frame + .5) / fps;
+  }
+  useEffect(seekManim, [frame, fps]);
+
+  return <div className="scene-preview-stage" ref={stage} data-frame={frame} data-capture-id={captureId}>
+    <div className="scene-preview-layers" style={{ transform: `scale(${scale})`,
+      backgroundColor: sources.backgroundColor || 'transparent' }}>
+      {sources.background.trim() && <LiveLayer label="Background" source={sources.background} frame={frame} fps={fps} />}
+      {manimUrl && <video ref={video} src={manimUrl} muted playsInline preload="auto"
+        aria-label="Manim layer" onLoadedMetadata={seekManim} onError={() => setMediaError(true)} />}
+      {sources.web.trim() && <LiveLayer label="Live web" source={sources.web} frame={frame} fps={fps} />}
+      {mediaError && <p className="scene-layer-error" role="alert">Manim layer could not load.</p>}
+    </div>
+  </div>;
+}
+
+export function DraftCapture() {
+  const [view, setView] = useState(null);
+  useEffect(() => {
+    window.studioCaptureScene = (preview, id) => setView({ preview, id, frame: 0 });
+    window.studioCaptureFrame = (frame) => setView((current) => ({ ...current, frame }));
+    return () => {
+      delete window.studioCaptureScene;
+      delete window.studioCaptureFrame;
+    };
+  }, []);
+  return view && <SceneStage key={view.id} preview={view.preview} frame={view.frame} captureId={view.id} />;
+}
+
+function ScenePreview({ preview, stale }) {
+  const { fps, frames, narrationUrl, sourceRevision } = preview;
+  const audio = useRef(null);
+  const [frame, setFrame] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [audioError, setAudioError] = useState('');
+  const playFrom = useRef(0);
 
   useEffect(() => {
     if (!playing) return;
@@ -64,11 +101,6 @@ function ScenePreview({ preview, stale }) {
     animation = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(animation);
   }, [playing, fps, frames]);
-
-  function seekManim() {
-    if (video.current?.readyState) video.current.currentTime = (frame + .5) / fps;
-  }
-  useEffect(seekManim, [frame, fps]);
 
   function stop() {
     audio.current?.pause();
@@ -95,15 +127,7 @@ function ScenePreview({ preview, stale }) {
   return <section className="draft-scene-preview">
     <h3>Scene preview</h3>
     <p>{stale ? 'Earlier preview' : 'Rendered source'} · {sourceRevision.slice(0, 8)}</p>
-    <div className="scene-preview-stage" ref={stage}>
-      <div className="scene-preview-layers" style={{ transform: `scale(${scale})`,
-        backgroundColor: sources.backgroundColor || 'transparent' }}>
-        {sources.background.trim() && <LiveLayer label="Background" source={sources.background} frame={frame} fps={fps} />}
-        {manimUrl && <video ref={video} src={manimUrl} muted playsInline preload="auto"
-          aria-label="Manim layer" onLoadedMetadata={seekManim} />}
-        {sources.web.trim() && <LiveLayer label="Live web" source={sources.web} frame={frame} fps={fps} />}
-      </div>
-    </div>
+    <SceneStage preview={preview} frame={frame} />
     {narrationUrl && <audio ref={audio} src={narrationUrl} preload="auto" />}
     {audioError && <p role="alert">{audioError}</p>}
     <div className="intake-actions">
@@ -121,9 +145,7 @@ export function SceneVisuals({ scene, index, busy, onGenerate, onSave, onRender 
   const [edit, setEdit] = useState(null);
   const sources = edit && edit.revision === visuals?.revision ? edit.sources : initial;
   const dirty = Object.keys(initial).some((name) => initial[name] !== sources[name]);
-  const duration = Math.ceil(Math.max(scene.seconds, scene.take?.seconds ?? 0) * 15);
-  const stale = preview && (preview.sourceRevision !== visuals?.revision || preview.frames !== duration ||
-    preview.narrationUrl !== (scene.take?.url ?? null));
+  const stale = !currentScenePreview(scene);
   const change = (event) => {
     const { name, value } = event.target;
     setEdit({ revision: visuals?.revision, sources: { ...sources, [name]: value } });

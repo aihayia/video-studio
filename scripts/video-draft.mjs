@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { ProjectError } from './editor-project.mjs';
 import { pcmWaveDuration } from './draft-speech.mjs';
+import { draftExportIssues, draftFps, sceneFrameCount } from '../editor/draft-export-state.mjs';
 
 function text(value, label, max, required = true) {
   if (typeof value !== 'string' || value.length > max || (required && !value.trim())) {
@@ -41,10 +42,6 @@ function visualSources(value) {
   };
 }
 
-function previewFrames(scene) {
-  return Math.ceil(Math.max(scene.seconds, scene.take?.seconds ?? 0) * 15);
-}
-
 function reviewScenes(result, script) {
   if (!Array.isArray(result?.scenes) || !result.scenes.length || result.scenes.length > 60) {
     throw new ProjectError(502, 'AI must return between 1 and 60 scenes.');
@@ -66,12 +63,13 @@ function reviewScenes(result, script) {
   }
 }
 
-export function createVideoDrafts(directory, generate, listVoices, synthesize, renderManim, checkWeb) {
+export function createVideoDrafts(directory, generate, listVoices, synthesize, renderManim, checkWeb, buildExport) {
   let writes = Promise.resolve();
   const file = (id) => join(directory, `${id}.json`);
   const takeDirectory = (draft) => join(directory, draft.id, 'narration', draft.takeSet);
   const visualDirectory = (id) => join(directory, id, 'visuals');
   const manimArtifact = (id, artifact) => join(visualDirectory(id), `${artifact}.webm`);
+  const exportDirectory = (id) => join(directory, id, 'exports');
 
   async function load(id) {
     try {
@@ -82,10 +80,10 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
     }
   }
 
-  async function save(draft) {
-    const snapshot = { ...draft, revision: randomUUID() };
+  async function save(draft, revision = randomUUID()) {
+    const snapshot = { ...draft, revision };
     await mkdir(directory, { recursive: true });
-    const temporary = join(directory, `.${snapshot.revision}.tmp`);
+    const temporary = join(directory, `.${randomUUID()}.tmp`);
     try {
       await writeFile(temporary, JSON.stringify(snapshot, null, 2) + '\n', { flag: 'wx' });
       await rename(temporary, file(draft.id));
@@ -113,6 +111,53 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
     if (draft.revision !== revision) throw new ProjectError(409, 'The draft changed. Reload before continuing.');
   }
 
+  function serialized(operation) {
+    const next = writes.then(operation);
+    writes = next.catch(() => {});
+    return next;
+  }
+
+  async function exportFile(id, bundle) {
+    const draft = await load(id);
+    if (draft.export?.id !== bundle) throw new ProjectError(404, 'Draft export not found.');
+    return join(exportDirectory(id), `${bundle}.mp4`);
+  }
+
+  async function publishExport(draft, origin) {
+    const issues = draftExportIssues(draft);
+    if (issues.length) throw new ProjectError(422, issues.join(' '));
+    const directory = exportDirectory(draft.id);
+    await mkdir(directory, { recursive: true });
+    const staging = await mkdtemp(join(directory, '.capture-'));
+    const output = join(staging, 'draft.mp4');
+    const bundle = randomUUID();
+    const destination = join(directory, `${bundle}.mp4`);
+    try {
+      await buildExport({ draft, origin, output, staging, narrationDirectory: takeDirectory(draft) });
+      const video = await stat(output).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (!video?.isFile() || !video.size) throw new ProjectError(422, 'Draft export did not produce a video.');
+      return await serialized(async () => {
+        checkRevision(await load(draft.id), draft.revision);
+        await rename(output, destination);
+        try {
+          const exported = { id: bundle, revision: draft.revision,
+            url: `/api/video-drafts/${draft.id}/exports/${bundle}.mp4` };
+          return await save({ ...draft, export: exported }, draft.revision);
+        } catch (error) {
+          await rm(destination, { force: true });
+          throw error;
+        }
+      });
+    } catch (error) {
+      checkRevision(await load(draft.id), draft.revision);
+      throw error;
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+  }
+
   async function narrationFile(id, set, filename) {
     const draft = await load(id);
     const url = `/api/video-drafts/${id}/audio/${set}/${filename}`;
@@ -130,9 +175,10 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
     return manimArtifact(id, artifact);
   }
 
-  async function update(id, action, body) {
+  async function update(id, action, body, origin) {
     const draft = await load(id);
     checkRevision(draft, body.revision);
+    if (action === 'export') return publishExport(draft, origin);
     const { inputType, content, preset, audience, language, duration: targetDuration } = draft;
     const brief = { inputType, content, preset, audience, language, targetDuration };
     let changes;
@@ -211,12 +257,12 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
       case 'render-visuals': {
         const scene = Number.isInteger(body.index) && draft.scenes[body.index];
         if (!scene || draft.approvedScript === null) throw new ProjectError(404, 'Approved scene not found.');
-        const frames = previewFrames(scene);
+        const frames = sceneFrameCount(scene);
         if (action === 'render-visuals') {
           if (!scene.visuals) throw new ProjectError(409, 'Save scene source before rendering.');
           const { revision: sourceRevision, sources } = scene.visuals;
           if (frames > 9000) throw new ProjectError(422, 'Keep the scene preview at or below 600 seconds.');
-          await checkWeb(sources, frames, 15);
+          await checkWeb(sources, frames, draftFps);
           const nativeKey = sources.manim.trim() ? createHash('sha256')
             .update(JSON.stringify([frames, sources.manim])).digest('hex') : null;
           artifact = nativeKey && nativeKey === scene.preview?.nativeKey ? scene.preview.artifact : null;
@@ -226,7 +272,7 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
             if (!Buffer.isBuffer(native) || !native.length) throw new ProjectError(422, 'Manim returned no artifact.');
             artifact = randomUUID();
           }
-          const preview = { sourceRevision, sources, frames, fps: 15, nativeKey, artifact,
+          const preview = { sourceRevision, sources, frames, fps: draftFps, nativeKey, artifact,
             manimUrl: artifact ? `/api/video-drafts/${id}/manim/${artifact}.webm` : null,
             narrationUrl: scene.take?.url ?? null };
           changes = { scenes: draft.scenes.with(body.index, { ...scene, preview }) };
@@ -234,7 +280,7 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
           const source = action === 'save-visuals' ? body.sources : await generate('visuals', {
             preset, audience, language, narration: scene.narration, goal: scene.goal,
             directions: { background: scene.background, manim: scene.manim, web: scene.web },
-            frames, fps: 15, narrationSeconds: scene.take?.seconds ?? null,
+            frames, fps: draftFps, narrationSeconds: scene.take?.seconds ?? null,
           });
           const visuals = { sources: visualSources(source), revision: randomUUID() };
           changes = { scenes: draft.scenes.with(body.index, { ...scene, visuals }) };
@@ -244,7 +290,7 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
       default:
         throw new ProjectError(404, 'Draft action not found.');
     }
-    const next = writes.then(async () => {
+    return serialized(async () => {
       checkRevision(await load(id), body.revision);
       if (wave) {
         await mkdir(takeDirectory(draft), { recursive: true });
@@ -256,9 +302,7 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
       }
       return save({ ...draft, ...changes });
     });
-    writes = next.catch(() => {});
-    return next;
   }
 
-  return { create, load, update, narrationFile, manimFile };
+  return { create, load, update, narrationFile, manimFile, exportFile };
 }
