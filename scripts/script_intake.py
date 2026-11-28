@@ -1,24 +1,95 @@
 """Initialize and review a storyboard for an existing narration script."""
 
 import argparse
+from io import BytesIO
 import json
 from math import isfinite
 from pathlib import Path
 import sys
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
 
 
 NARRATION = 'narration.txt'
 STORYBOARD = 'storyboard.json'
+ARTICLE = 'source-article.txt'
+DOCUMENT = 'source-document.docx'
+DOCUMENT_TEXT = 'source-document.txt'
+WORD_NAMESPACES = (
+    'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
+    'http://purl.oclc.org/ooxml/wordprocessingml/main',
+)
 
 
-def decode_script(raw):
+def document_blocks(container, namespace):
+    def tag(name):
+        return f'{{{namespace}}}{name}'
+
+    def paragraph_text(element):
+        if element.tag == tag('t'):
+            return element.text or ''
+        if element.tag == tag('tab'):
+            return '\t'
+        if element.tag in (tag('br'), tag('cr')):
+            return '\n'
+        if element.tag in (tag('drawing'), tag('pict'), tag('object'), tag('del')):
+            return ''
+        return ''.join(map(paragraph_text, element))
+
+    for block in container:
+        if block.tag == tag('p'):
+            yield paragraph_text(block)
+        elif block.tag == tag('tbl'):
+            for row in block.findall(tag('tr')):
+                yield '\t'.join('\n'.join(document_blocks(cell, namespace)) for cell in row.findall(tag('tc')))
+        elif block.tag == tag('sdt'):
+            content = block.find(tag('sdtContent'))
+            if content is not None:
+                yield from document_blocks(content, namespace)
+
+
+def read_document(path):
+    label = f'Word document ({path})'
+    if path.suffix.lower() != '.docx':
+        raise ValueError(f'{label} must have a .docx extension.')
+    try:
+        raw = path.read_bytes()
+        with ZipFile(BytesIO(raw)) as archive:
+            body_file = archive.getinfo('word/document.xml')
+            if body_file.file_size > 16 * 1024 * 1024:
+                raise ValueError(f'{label} body XML exceeds 16 MiB.')
+            root = ElementTree.fromstring(archive.read(body_file))
+    except (OSError, BadZipFile, KeyError, ElementTree.ParseError, RuntimeError, NotImplementedError) as error:
+        raise ValueError(f'{label} could not be read as a .docx. {error}') from error
+
+    namespace = next((uri for uri in WORD_NAMESPACES if root.tag == f'{{{uri}}}document'), None)
+    body = root.find(f'{{{namespace}}}body') if namespace else None
+    if body is None:
+        raise ValueError(f'{label} is missing its main body.')
+    text = '\n'.join(document_blocks(body, namespace))
+    if not text.strip():
+        raise ValueError(f'{label} has no extractable body text.')
+    return raw, text + '\n'
+
+
+def decode_script(raw, label='Narration'):
     try:
         text = raw.decode('utf-8')
     except UnicodeDecodeError as error:
-        raise ValueError(f'Narration must be UTF-8 (invalid byte at offset {error.start}).') from error
+        raise ValueError(f'{label} must be UTF-8 (invalid byte at offset {error.start}).') from error
     if not text.strip():
-        raise ValueError('Narration is empty.')
+        raise ValueError(f'{label} is empty.')
     return text
+
+
+def read_source_text(path, kind):
+    label = f'{kind} ({path})'
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        raise ValueError(f'{label} could not be read. {error.strerror}.') from error
+    decode_script(raw, label)
+    return raw
 
 
 def review_storyboard(path, raw, text):
@@ -66,12 +137,33 @@ def review_storyboard(path, raw, text):
     return {'version': 1, 'scenes': reviewed}
 
 
-def initialize(script, proposal, destination):
+def load_storyboard(draft):
+    text = decode_script((draft / NARRATION).read_bytes())
+    storyboard = draft / STORYBOARD
+    return review_storyboard(storyboard, storyboard.read_bytes(), text)
+
+
+def initialize(script, proposal, destination, *, article=None, document=None, topic=None, research_notes=None):
+    if topic is not None and research_notes is None:
+        raise ValueError('--topic requires --research-notes.')
+    if topic is None and research_notes is not None:
+        raise ValueError('--research-notes requires --topic.')
     raw = script.read_bytes()
     text = decode_script(raw)
     # Validate and persist the same proposal snapshot.
     proposal_text = proposal.read_bytes()
     review_storyboard(proposal, proposal_text, text)
+    files = [(NARRATION, raw), (STORYBOARD, proposal_text)]
+    if article is not None:
+        files.append((ARTICLE, read_source_text(article, 'Article')))
+    elif document is not None:
+        document_raw, document_text = read_document(document)
+        files.extend(((DOCUMENT, document_raw), (DOCUMENT_TEXT, document_text.encode('utf-8'))))
+    elif topic is not None:
+        if not topic.strip():
+            raise ValueError('Topic is empty.')
+        files.extend((('source-topic.txt', topic.encode('utf-8')),
+                      ('research-notes.md', read_source_text(research_notes, 'Research notes'))))
     try:
         destination.mkdir()
     except FileExistsError as error:
@@ -79,7 +171,7 @@ def initialize(script, proposal, destination):
 
     created = []
     try:
-        for name, contents in ((NARRATION, raw), (STORYBOARD, proposal_text)):
+        for name, contents in files:
             path = destination / name
             with path.open('xb') as file:
                 created.append(path)
@@ -99,6 +191,13 @@ def main():
     init.add_argument('script', type=Path)
     init.add_argument('proposal', type=Path)
     init.add_argument('draft', type=Path)
+    source = init.add_mutually_exclusive_group()
+    source.add_argument('--article', type=Path, help='Save the original UTF-8 article with the draft')
+    source.add_argument('--document', type=Path, help='Save a Word document and its body text with the draft')
+    source.add_argument('--topic', help='Save the programming topic with the draft')
+    init.add_argument('--research-notes', type=Path, help='UTF-8 research notes for --topic')
+    extract = commands.add_parser('extract-document', help='Print the body text of a Word document')
+    extract.add_argument('document', type=Path)
     for name, help_text in (
         ('validate', 'Check the saved scene breakdown'),
         ('review', 'Show the saved scene breakdown and narration excerpts as JSON'),
@@ -109,12 +208,16 @@ def main():
     options = parser.parse_args()
     try:
         if options.command == 'init':
-            initialize(options.script, options.proposal, options.draft)
+            initialize(options.script, options.proposal, options.draft,
+                       article=options.article, document=options.document,
+                       topic=options.topic, research_notes=options.research_notes)
             print(f'Created draft at {options.draft}')
+        elif options.command == 'extract-document':
+            _, text = read_document(options.document)
+            sys.stdout.reconfigure(encoding='utf-8')
+            print(text, end='')
         else:
-            text = decode_script((options.draft / NARRATION).read_bytes())
-            storyboard = options.draft / STORYBOARD
-            result = review_storyboard(storyboard, storyboard.read_bytes(), text)
+            result = load_storyboard(options.draft)
             if options.command == 'review':
                 sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
                 print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -4,7 +4,6 @@ import argparse
 from dataclasses import dataclass
 from fractions import Fraction
 from hashlib import sha256
-from html import escape
 import json
 from pathlib import Path
 import re
@@ -19,6 +18,7 @@ import wave
 import numpy as np
 
 from scripts.render_database_index import DRAFT_PROFILE, DURATION, OUTPUT, PRODUCTION_PROFILE, ROOT, pilot_filename
+from scripts.webvtt import vtt_text
 
 
 FIXTURE = ROOT / 'fixtures/database-index'
@@ -172,21 +172,6 @@ def load_cues():
                 raise ValueError(f'Invalid caption interval in scene {scene}')
             cues.append(dict(text=phrase, start=first, end=last))
     return cues
-
-
-def timestamp(seconds):
-    minutes, milliseconds = divmod(round(seconds * 1000), 60_000)
-    whole, remainder = divmod(milliseconds, 1000)
-    return f'00:{minutes:02}:{whole:02}.{remainder:03}'
-
-
-def vtt_text(cues):
-    blocks = []
-    for cue in cues:
-        content = '\n'.join(escape(line, quote=False) if line.strip() else '\u00a0'
-                            for line in cue['text'].splitlines())
-        blocks.append(f"{timestamp(cue['start'])} --> {timestamp(cue['end'])}\n{content}")
-    return 'WEBVTT\n\n' + '\n\n'.join(blocks) + '\n'
 
 
 def verify_saved_export(path, profile, ffprobe, frame_count):
