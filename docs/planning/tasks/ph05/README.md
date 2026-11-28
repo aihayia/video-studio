@@ -6,7 +6,7 @@ The [v1.5 design](../../../../AI_PROGRAMMING_EXPLAINER_PLAN_v1.5.md) §§10.10, 
 
 Stage A starts with opening a saved browser draft in the Scene Manager. It imports the approved script and scene breakdown once, preserves scene IDs and order, and reopens the editor project without duplicating scenes or overwriting its edits. The interactive canvas, Visual Gallery, Inspector, coordinated timelines, and proposal-based AI editing follow the order in the implementation roadmap. PH05-T06 remains on hold.
 
-The [first Stage A slice](open-draft-in-editor/plan.md) adds **Open Editor** to approved drafts with scenes. Select a scene from its strip or timeline, edit its name in the Inspector, and use **Save project**. Opening it again retains saved edits. New editor scenes start with empty visual lists and a transparent canvas. Draft source and preview references are kept in scene metadata.
+The [first Stage A slice](open-draft-in-editor/plan.md) adds **Open Editor** to approved drafts with scenes. Select a scene from the timeline, edit its name in the Inspector, and use **Save project**. Opening it again retains saved edits. New editor scenes start with empty visual lists and a transparent canvas. Draft source and preview references are kept in scene metadata. The top scene strip has been removed to leave more space for the canvas.
 
 [Implementation roadmap](../../implementation-plan.md)
 

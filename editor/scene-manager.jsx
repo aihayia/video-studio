@@ -129,14 +129,6 @@ export function SceneManager() {
     </header>
     {error && <div className="scene-editor-error"><p role="alert">{error}</p>
       {conflict && <button disabled={saving} onClick={reload}>Reload saved project</button>}</div>}
-    <nav className="scene-strip" aria-label="Scenes">
-      {project.scenes.map((item, index) => <button key={item.id} aria-pressed={index === selected}
-        onClick={() => selectScene(index)}>
-        <span className="scene-thumbnail" aria-hidden="true" />
-        <strong>{titles[index] || 'Unnamed scene'}</strong>
-        <span>{(item.durationFrames / project.fps).toFixed(2)} s · {item.state}</span>
-      </button>)}
-    </nav>
     <div className="scene-editor-workspace" inert={saving}>
       <aside className="scene-editor-panel visual-library" aria-label="Gallery and layers">
         <VisualLibrary visuals={sceneVisuals} selected={selectedVisual} onSelect={setSelectedVisual}

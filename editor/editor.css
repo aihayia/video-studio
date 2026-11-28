@@ -105,12 +105,11 @@ main { max-width: 1496px; margin: auto; padding: 22px clamp(16px, 4vw, 52px) 32p
 .scene-editor {
   height: 100dvh;
   display: grid;
-  grid-template-areas: "toolbar" "error" "strip" "workspace" "timeline";
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  grid-template-areas: "toolbar" "error" "workspace" "timeline";
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
 .scene-editor-toolbar { grid-area: toolbar; }
 .scene-editor-error { grid-area: error; }
-.scene-strip { grid-area: strip; }
 .scene-editor-workspace { grid-area: workspace; }
 .scene-editor-timeline { grid-area: timeline; }
 .scene-editor a { color: var(--accent); }
@@ -120,11 +119,7 @@ main { max-width: 1496px; margin: auto; padding: 22px clamp(16px, 4vw, 52px) 32p
 .scene-editor button { border: 1px solid var(--border); border-radius: 7px; background: var(--panel); color: inherit; padding: 10px 14px; }
 .scene-editor button[aria-pressed="true"] { border-color: var(--accent); background: #203832; }
 .scene-editor-toolbar button { color: #10211b; background: var(--accent); }
-.scene-strip { display: flex; gap: 10px; overflow-x: auto; padding: 16px 24px; border-bottom: 1px solid var(--border); }
-.scene-strip button { width: 160px; flex-shrink: 0; text-align: left; display: grid; gap: 7px; overflow-wrap: anywhere; }
-.scene-strip button span:last-child { color: var(--muted); font-size: 12px; }
-.scene-thumbnail, .scene-editor-canvas { background-color: #252c2e; background-image: conic-gradient(#343e40 25%, transparent 0 50%, #343e40 0 75%, transparent 0); background-size: 20px 20px; }
-.scene-thumbnail { height: 42px; width: 26px; border: 1px solid var(--border); }
+.scene-editor-canvas { background-color: #252c2e; background-image: conic-gradient(#343e40 25%, transparent 0 50%, #343e40 0 75%, transparent 0); background-size: 20px 20px; }
 .scene-editor-workspace { display: grid; grid-template-columns: minmax(170px, 220px) minmax(220px, 1fr) minmax(260px, 340px); min-height: 0; overflow: hidden; }
 .scene-editor-panel { padding: 20px; border-right: 1px solid var(--border); overflow: auto; min-height: 0; }
 .scene-editor-panel h3 { font-size: 14px; margin: 18px 0 8px; }
@@ -178,7 +173,7 @@ main { max-width: 1496px; margin: auto; padding: 22px clamp(16px, 4vw, 52px) 32p
   .scene-editor-canvas-panel { grid-row: 1; min-height: 430px; grid-template-rows: auto 320px auto; }
   .scene-editor-panel { max-height: none; border-top: 1px solid var(--border); }
   .scene-editor-toolbar { flex-wrap: wrap; padding: 14px 16px; }
-  .scene-strip, .scene-editor-timeline { padding: 16px; }
+  .scene-editor-timeline { padding: 16px; }
   .scene-timeline-toolbar { flex-wrap: wrap; }
 }
 .project-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
