@@ -4,6 +4,7 @@ import { Captions, ExportResult, FramingForm, HookAudioForm, HookForm, Preview, 
 import { framingAt, normalizeKeyframes } from './framing.mjs';
 import { sceneAt, sourceFrame, usePlayback } from './playback.js';
 import { NewVideo } from './new-video.jsx';
+import { SceneManager } from './scene-manager.jsx';
 import { DraftCapture } from './scene-visuals.jsx';
 import './editor.css';
 
@@ -392,6 +393,7 @@ function DraftPreview() {
   );
 }
 
-const pages = { '/draft-preview': DraftPreview, '/new-video': NewVideo, '/draft-capture': DraftCapture };
+const pages = { '/draft-preview': DraftPreview, '/new-video': NewVideo, '/draft-capture': DraftCapture,
+  '/scene-editor': SceneManager };
 const Page = pages[window.location.pathname] ?? Editor;
 createRoot(document.getElementById('root')).render(<Page />);

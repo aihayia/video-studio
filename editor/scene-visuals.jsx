@@ -5,7 +5,7 @@ import { currentScenePreview } from './draft-export-state.mjs';
 
 const emptySources = { backgroundColor: '', background: '', manim: '', web: '' };
 const fields = [
-  ['background', 'Background HTML'], ['manim', 'Manim Python'], ['web', 'Live web HTML'],
+  ['background', 'Background HTML (optional)'], ['manim', 'Manim Python'], ['web', 'Live web HTML'],
 ];
 
 function LiveLayer({ label, source, frame, fps }) {
@@ -152,7 +152,7 @@ export function SceneVisuals({ scene, index, busy, aiPending, onGenerate, onSave
   };
   return <details className="intake-panel">
     <summary>Scene {index + 1} visuals</summary>
-    <label>Background color<input name="backgroundColor" value={sources.backgroundColor}
+    <label>Background color (optional)<input name="backgroundColor" value={sources.backgroundColor}
       placeholder="#142028" maxLength={7} onChange={change} disabled={busy} /></label>
     {fields.map(([name, label]) => <label key={name}>{label}
       <textarea name={name} value={sources[name]} onChange={change} disabled={busy} rows={5} maxLength={16000} />

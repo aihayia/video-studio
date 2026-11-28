@@ -150,6 +150,18 @@ export function NewVideo() {
     setBusy(false);
   }
 
+  async function openEditor() {
+    setBusy(true);
+    setError('');
+    try {
+      const project = await request('/' + draft.id + '/open-editor', {});
+      window.location.assign('/scene-editor?project=' + encodeURIComponent(project.id));
+    } catch (failure) {
+      setError(failure.message);
+      setBusy(false);
+    }
+  }
+
   const approved = draft?.approvedScript != null && script === draft.approvedScript;
   const savedAi = draft?.ai ?? defaultDraftAi;
   const aiPending = ai.provider !== savedAi.provider || ai.model !== savedAi.model;
@@ -219,8 +231,12 @@ export function NewVideo() {
         </section>
         <section className="intake-panel">
           <h2>Scene plan</h2>
+          <p>The Editor opens these scenes with empty visual lists. Draft sources and previews are kept as references.</p>
+          <div className="intake-actions">
           <button disabled={busy || aiPending || !approved || Boolean(draft.scenes.length)}
             onClick={() => perform('scenes', {}, 'Planning scenes…', 'Scene plan ready.')}>Generate scenes</button>
+          <button disabled={busy || !approved || !draft.scenes.length} onClick={openEditor}>Open Editor</button>
+          </div>
         </section>
         {canPlanNarration && <section className="intake-panel">
           <h2>Scene narration</h2>

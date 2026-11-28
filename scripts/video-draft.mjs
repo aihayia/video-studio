@@ -31,14 +31,17 @@ function sceneFields(scene) {
 }
 
 function visualSources(value) {
-  const backgroundColor = text(value?.backgroundColor, 'Background color', 7, false);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ProjectError(400, 'Provide the scene layer sources.');
+  }
+  const backgroundColor = text(value.backgroundColor ?? '', 'Background color', 7, false);
   if (backgroundColor && !/^#[0-9a-f]{6}$/i.test(backgroundColor)) {
     throw new ProjectError(400, 'Enter a background color like #142028 or leave it blank.');
   }
   return { backgroundColor,
-    background: text(value.background, 'Background HTML', 16000, false),
-    manim: text(value.manim, 'Manim Python', 16000, false),
-    web: text(value.web, 'Live web HTML', 16000, false),
+    background: text(value.background ?? '', 'Background HTML', 16000, false),
+    manim: text(value.manim ?? '', 'Manim Python', 16000, false),
+    web: text(value.web ?? '', 'Live web HTML', 16000, false),
   };
 }
 

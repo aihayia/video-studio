@@ -13,6 +13,38 @@ import { findFFmpeg } from '../scripts/editor-export.mjs';
 
 const run = promisify(execFile);
 
+test('Scene Manager imports once and preserves saved names and source metadata', async (t) => {
+  const url = await serve(t, async () => ({ scenes: [
+    { ending: 'First.', goal: 'Introduce', seconds: 1.01, background: '', manim: 'Draw', web: '' },
+    { ending: 'Second.', goal: 'Explain', seconds: 2, background: 'Blue', manim: '', web: 'Labels' },
+  ] }));
+  const post = (path, body) => fetch(url + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  let draft = await (await post('/api/video-drafts', { content: 'First. Second.', inputType: 'script',
+    preset: 'explainer', audience: 'Beginners', language: 'English', duration: 60 })).json();
+  const path = '/api/video-drafts/' + draft.id;
+  assert.equal((await post(path + '/open-editor', {})).status, 409);
+  draft = await (await post(path + '/approve', { revision: draft.revision, script: draft.script })).json();
+  draft = await (await post(path + '/scenes', { revision: draft.revision })).json();
+  const opened = await Promise.all([post(path + '/open-editor', {}), post(path + '/open-editor', {})]);
+  assert.equal(opened[0].status, 200);
+  const project = await opened[0].json();
+  assert.deepEqual(await opened[1].json(), project);
+  assert.equal(project.scenes[0].durationFrames, 16);
+  assert.equal(project.scenes[1].narration, ' Second.');
+  assert.deepEqual(project.scenes[0].visualIds, []);
+  assert.equal(project.scenes[1].source.directions.background, 'Blue');
+  const save = (titles, revision = project.revision) =>
+    post('/api/editor-projects/' + project.id, { revision, titles });
+  assert.equal((await save([' ', 'Name'])).status, 400);
+  const saved = await (await save(['Opening', 'Explanation'])).json();
+  assert.equal((await save(['Stale', 'Stale'])).status, 409);
+  draft = await (await post(path + '/approve', { revision: draft.revision, script: 'Changed.' })).json();
+  assert.deepEqual(await (await post(path + '/open-editor', {})).json(), saved);
+  assert.deepEqual(await (await fetch(url + '/api/editor-projects/' + project.id)).json(), saved);
+});
+
 async function serve(t, generateDraft, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'video-drafts-'));
   t.after(() => rm(directory, { force: true, recursive: true }));
@@ -162,6 +194,58 @@ test('legacy AI settings reopen with the signed-in Codex default', async (t) => 
 });
 
 const chrome = process.env.VIDEO_STUDIO_CHROME;
+test('Scene Manager synchronizes selection, saves names and handles stale tabs', { skip: !chrome }, async (t) => {
+  const url = await serve(t, async () => ({ scenes: [
+    { ending: 'First.', goal: 'Introduce', seconds: 1, background: '', manim: '', web: '' },
+    { ending: 'Second.', goal: 'Explain', seconds: 2, background: '', manim: '', web: '' },
+  ] }));
+  const post = (path, body) => fetch(url + '/api/video-drafts' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  let draft = await (await post('', { content: 'First. Second.', inputType: 'script', preset: 'explainer',
+    audience: 'Beginners', language: 'English', duration: 60 })).json();
+  const path = '/' + draft.id;
+  draft = await (await post(path + '/approve', { revision: draft.revision, script: draft.script })).json();
+  draft = await (await post(path + '/scenes', { revision: draft.revision })).json();
+  const browser = await chromium.launch({ executablePath: chrome });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(url + '/new-video?draft=' + draft.id);
+  await page.getByRole('button', { name: 'Open Editor', exact: true }).click();
+  await page.getByRole('heading', { name: 'Scene inspector' }).waitFor();
+  const second = await browser.newPage();
+  await second.goto(page.url());
+  await second.getByLabel('Scene name', { exact: true }).waitFor();
+  await page.getByLabel('Scene name', { exact: true }).fill('Opening');
+  await page.getByRole('button', { name: 'Timeline scene 2: Scene 2' }).click();
+  assert.equal(await page.getByLabel('Scene name', { exact: true }).inputValue(), 'Scene 2');
+  await page.getByRole('button', { name: 'Opening 1.00 s · empty' }).click();
+  assert.equal(await page.getByLabel('Scene name', { exact: true }).inputValue(), 'Opening');
+  await page.route('**/api/editor-projects/*', (route) =>
+    route.request().method() === 'POST' ? route.abort() : route.continue());
+  await page.getByRole('button', { name: 'Save project' }).click();
+  await page.getByRole('alert').waitFor();
+  assert.equal(await page.getByLabel('Scene name', { exact: true }).inputValue(), 'Opening');
+  await page.unroute('**/api/editor-projects/*');
+  await page.getByRole('button', { name: 'Save project' }).click();
+  await page.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+  await second.getByLabel('Scene name', { exact: true }).fill('Stale name');
+  await second.getByRole('button', { name: 'Save project' }).click();
+  await second.getByRole('alert').filter({ hasText: /another tab/ }).waitFor();
+  second.once('dialog', (dialog) => dialog.accept());
+  await second.getByRole('button', { name: 'Reload saved project' }).click();
+  await second.waitForFunction(() => document.querySelector('input')?.value === 'Opening');
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('input')?.value === 'Opening');
+  assert.equal(await page.getByLabel('Empty canvas for Opening').evaluate((element) =>
+    Math.round(element.getBoundingClientRect().height / element.getBoundingClientRect().width * 100)), 178);
+  await page.getByLabel('Scene name', { exact: true }).fill(' ');
+  assert.equal(await page.getByRole('button', { name: 'Save project' }).isDisabled(), true);
+  await page.getByLabel('Scene name', { exact: true }).fill('Opening');
+  await page.getByRole('link', { name: 'Source draft' }).click();
+  await page.getByRole('button', { name: 'Open Editor', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('input')?.value === 'Opening');
+});
 test('drafts persist the selected model and use it for generation', async (t) => {
   const selection = { provider: 'gemini', model: 'gemini-test-medium' };
   const models = [{ id: selection.model, label: 'Gemini test (Medium)' }];
@@ -302,7 +386,9 @@ test('scene visual previews keep their source revision and reuse unchanged Manim
   await save('visuals');
   await save('render-visuals');
   const first = draft.scenes[0].preview;
-  await save('save-visuals', { sources: { ...sources, web: '<strong>After</strong>' } });
+  await save('save-visuals', { sources: { manim: sources.manim, web: '<strong>After</strong>' } });
+  assert.equal(draft.scenes[0].visuals.sources.backgroundColor, '');
+  assert.equal(draft.scenes[0].visuals.sources.background, '');
   assert.deepEqual(draft.scenes[0].preview, first);
   await save('render-visuals');
   const next = draft.scenes[0].preview;
@@ -397,6 +483,8 @@ test('New video takes pasted content through script approval and an editable sce
   const background = page.frameLocator('iframe[title="Background"]');
   const live = page.frameLocator('iframe[title="Live web"]');
   await background.getByText('Scene background').waitFor();
+  assert.equal(await page.locator('.scene-preview-stage').first().evaluate((stage) =>
+    getComputedStyle(stage).backgroundColor), 'rgba(0, 0, 0, 0)');
   await live.getByText('0', { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Preview frame').getAttribute('max'), '14');
   await page.getByRole('button', { name: 'Play scene', exact: true }).click();

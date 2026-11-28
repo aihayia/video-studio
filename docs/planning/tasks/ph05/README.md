@@ -2,9 +2,11 @@
 
 ## Remaining MVP acceptance
 
-The [v1.4 design](../../../../AI_PROGRAMMING_EXPLAINER_PLAN_v1.4.md) §§10.7–10.9, 15, and 20 define the Phase 5 acceptance boundary. The pilot editor verifies edits and saved exports for Database Index. The draft review page plays an assembled MP4 and WebVTT. The hybrid render fixture verifies composition outside the editor.
+The [v1.5 design](../../../../AI_PROGRAMMING_EXPLAINER_PLAN_v1.5.md) §§10.10, 20, and 21 defines the remaining Scene-based Editor work. The browser draft workflow already saves approved scripts and scene breakdowns, synthesizes narration, previews individual layers, and exports a narrated draft MP4 with optional WebVTT. The Database Index pilot editor has its own project store.
 
-The next Phase 5 milestone is to connect the editor to a shared, revision-checked scene and layer manifest for one hybrid project. The acceptance scenario opens Manim and live HTML/SVG in the same frame, seeks to a known frame, edits the live source and audio, saves and reopens, and exports the saved revision with matching timing and layer order. The manifest still needs to carry the v1.4 layer controls and support selective artifact reuse and anchor/event invalidation. PH05-T06 remains on hold.
+Stage A starts with opening a saved browser draft in the Scene Manager. It imports the approved script and scene breakdown once, preserves scene IDs and order, and reopens the editor project without duplicating scenes or overwriting its edits. The interactive canvas, Visual Gallery, Inspector, coordinated timelines, and proposal-based AI editing follow the order in the implementation roadmap. PH05-T06 remains on hold.
+
+The [first Stage A slice](open-draft-in-editor/plan.md) adds **Open Editor** to approved drafts with scenes. Select a scene from its strip or timeline, edit its name in the Inspector, and use **Save project**. Opening it again retains saved edits. New editor scenes start with empty visual lists and a transparent canvas. Draft source and preview references are kept in scene metadata.
 
 [Implementation roadmap](../../implementation-plan.md)
 
@@ -110,6 +112,8 @@ The takes are stored under `.local-render/editor/video-drafts/<draft-id>/narrati
 ### Generate and preview scene visuals
 
 Open **Scene visuals** on a saved scene card. Generate or paste source for the background, Manim, and live web layers, then save and render the preview. The preview covers the scene estimate or the measured narration, whichever is longer.
+
+Visual layers start transparent. Leave the background color and HTML blank for a scene with no background layer. The draft MP4 fills any uncovered pixels with its dark export backdrop.
 
 Manim source uses a `DraftScene` class and runs in the local Docker worker at 360 × 640 and 15 fps. Rebuild the worker after this update. The web layers use the local Chrome configuration and accept self-contained HTML, CSS, SVG, and JavaScript. To animate a web layer, implement `window.drawFrame(frame, fps)`. Scene previews stay available after a failed render.
 
