@@ -1,5 +1,11 @@
 # PH05 — Production CLI and local editor
 
+## Remaining MVP acceptance
+
+The [v1.4 design](../../../../AI_PROGRAMMING_EXPLAINER_PLAN_v1.4.md) §§10.7–10.9, 15, and 20 define the Phase 5 acceptance boundary. The pilot editor verifies edits and saved exports for Database Index. The draft review page plays an assembled MP4 and WebVTT. The hybrid render fixture verifies composition outside the editor.
+
+The next Phase 5 milestone is to connect the editor to a shared, revision-checked scene and layer manifest for one hybrid project. The acceptance scenario opens Manim and live HTML/SVG in the same frame, seeks to a known frame, edits the live source and audio, saves and reopens, and exports the saved revision with matching timing and layer order. The manifest still needs to carry the v1.4 layer controls and support selective artifact reuse and anchor/event invalidation. PH05-T06 remains on hold.
+
 [Implementation roadmap](../../implementation-plan.md)
 
 | Task | Depends on | Acceptance | Status |
