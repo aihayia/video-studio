@@ -139,7 +139,7 @@ function ScenePreview({ preview, stale }) {
   </section>;
 }
 
-export function SceneVisuals({ scene, index, busy, onGenerate, onSave, onRender }) {
+export function SceneVisuals({ scene, index, busy, aiPending, onGenerate, onSave, onRender }) {
   const { visuals, preview } = scene;
   const initial = visuals?.sources ?? emptySources;
   const [edit, setEdit] = useState(null);
@@ -158,7 +158,7 @@ export function SceneVisuals({ scene, index, busy, onGenerate, onSave, onRender 
       <textarea name={name} value={sources[name]} onChange={change} disabled={busy} rows={5} maxLength={16000} />
     </label>)}
     <div className="intake-actions">
-      <button type="button" disabled={busy || dirty} onClick={onGenerate}>
+      <button type="button" disabled={busy || dirty || aiPending} onClick={onGenerate}>
         {visuals ? 'Regenerate visual source' : 'Generate visual source'}
       </button>
       <button type="button" disabled={busy || (!dirty && Boolean(visuals))} onClick={() => onSave(sources)}>Save visual source</button>

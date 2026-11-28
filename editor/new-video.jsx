@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { SceneVisuals } from './scene-visuals.jsx';
 import { SceneCaptions } from './scene-captions.jsx';
+import { defaultDraftAi, DraftAiPicker } from './draft-ai-picker.jsx';
 import { draftExportIssues } from './draft-export-state.mjs';
 
 const endpoint = '/api/video-drafts';
@@ -17,7 +18,7 @@ async function request(path, body) {
   return result;
 }
 
-function SceneForm({ scene, index, busy, canNarrate, onSave, onRegenerate, onNarrate }) {
+function SceneForm({ scene, index, busy, aiPending, canNarrate, onSave, onRegenerate, onNarrate }) {
   return (
     <form className="intake-panel" onSubmit={(event) => {
       event.preventDefault();
@@ -37,7 +38,7 @@ function SceneForm({ scene, index, busy, canNarrate, onSave, onRegenerate, onNar
         ))}
         <div className="intake-actions">
           <button>Save scene {index + 1}</button>
-          <button type="button" onClick={onRegenerate}>Regenerate scene {index + 1}</button>
+          <button type="button" disabled={aiPending} onClick={onRegenerate}>Regenerate scene {index + 1}</button>
         </div>
         {scene.take ? (
           <div className="scene-narration">
@@ -60,6 +61,7 @@ export function NewVideo() {
   const [draft, setDraft] = useState(null);
   const [direction, setDirection] = useState('');
   const [script, setScript] = useState('');
+  const [ai, setAi] = useState(defaultDraftAi);
   const [busy, setBusy] = useState(Boolean(id));
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
@@ -90,6 +92,7 @@ export function NewVideo() {
       setDraft(saved);
       setDirection(saved.direction);
       setScript(saved.script);
+      setAi(saved.ai ?? defaultDraftAi);
     }).catch((failure) => {
       if (current) setError(failure.message);
     }).finally(() => {
@@ -111,6 +114,7 @@ export function NewVideo() {
       }
       if (!draft || action === 'research') setDirection(saved.direction);
       if (!draft || action === 'script' || action === 'approve') setScript(saved.script);
+      if (!draft || action === 'ai-settings') setAi(saved.ai ?? defaultDraftAi);
       setStatus(complete);
     } catch (failure) {
       setStatus('');
@@ -123,7 +127,7 @@ export function NewVideo() {
   function start(event) {
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(event.currentTarget));
-    perform(null, { ...fields, duration: Number(fields.duration) }, 'Creating draft…', 'Draft created.');
+    perform(null, { ...fields, duration: Number(fields.duration), ai }, 'Creating draft…', 'Draft created.');
   }
 
   async function generateMissing() {
@@ -147,6 +151,9 @@ export function NewVideo() {
   }
 
   const approved = draft?.approvedScript != null && script === draft.approvedScript;
+  const savedAi = draft?.ai ?? defaultDraftAi;
+  const aiPending = ai.provider !== savedAi.provider || ai.model !== savedAi.model;
+  const aiValid = ai.provider === 'openai' || Boolean(ai.model);
   const canNarrate = approved && Boolean(voices.find(({ id }) => id === draft?.voice)?.available);
   const exportIssues = draft ? draftExportIssues(draft) : [];
   return (
@@ -176,11 +183,21 @@ export function NewVideo() {
             <label>Target duration (seconds)<input name="duration" type="number" min="1" max="600" defaultValue="60" required /></label>
           </div>
           <label>Your content<textarea name="content" rows={9} required maxLength={24000} /></label>
-          <button>Create draft</button>
+          <DraftAiPicker value={ai} onChange={setAi} disabled={busy} />
+          <div className="intake-actions ai-picker-actions"><button disabled={!aiValid}>Create draft</button></div>
         </fieldset>
       </form>}
       {draft && <>
         <details className="intake-panel"><summary>Source content</summary><blockquote>{draft.content}</blockquote></details>
+        <section className="intake-panel">
+          <h2>AI generation</h2>
+          <DraftAiPicker value={ai} onChange={setAi} disabled={busy} />
+          <div className="intake-actions ai-picker-actions">
+            <button disabled={busy || !aiPending || !aiValid}
+              onClick={() => perform('ai-settings', { ai }, 'Saving AI choice…', 'AI choice saved.')}>Save AI choice</button>
+            {aiPending && <button disabled={busy} onClick={() => setAi(savedAi)}>Cancel change</button>}
+          </div>
+        </section>
         <section className="intake-panel">
           <h2>Research and direction</h2>
           <label>Video direction<textarea value={direction} onChange={(event) => setDirection(event.target.value)}
@@ -188,21 +205,21 @@ export function NewVideo() {
           {draft.sources.length > 0 && <ul>{draft.sources.map(({ url, title }) => (
             <li key={url}><a href={url} target="_blank" rel="noreferrer">{title}</a></li>
           ))}</ul>}
-          <button disabled={busy} onClick={() => perform('research', {}, 'Researching…', 'Research ready.')}>Research and suggest direction</button>
+          <button disabled={busy || aiPending} onClick={() => perform('research', {}, 'Researching…', 'Research ready.')}>Research and suggest direction</button>
         </section>
         <section className="intake-panel">
           <h2>Narration</h2>
           <label>Video script<textarea value={script} onChange={(event) => setScript(event.target.value)}
             rows={9} maxLength={24000} disabled={busy} /></label>
           <div className="intake-actions">
-            <button disabled={busy || approved} onClick={() => perform('script', { direction }, 'Writing script…', 'Script ready for review.')}>Generate script</button>
+            <button disabled={busy || aiPending || approved} onClick={() => perform('script', { direction }, 'Writing script…', 'Script ready for review.')}>Generate script</button>
             <button disabled={busy || !script.trim() || (approved && direction === draft.direction)}
               onClick={() => perform('approve', { script, direction }, 'Saving script…', 'Script approved.')}>Approve script</button>
           </div>
         </section>
         <section className="intake-panel">
           <h2>Scene plan</h2>
-          <button disabled={busy || !approved || Boolean(draft.scenes.length)}
+          <button disabled={busy || aiPending || !approved || Boolean(draft.scenes.length)}
             onClick={() => perform('scenes', {}, 'Planning scenes…', 'Scene plan ready.')}>Generate scenes</button>
         </section>
         {canPlanNarration && <section className="intake-panel">
@@ -223,13 +240,13 @@ export function NewVideo() {
         </section>}
         {draft.scenes.map(({ take, visuals, preview, captions, ...scene }, index) => <React.Fragment key={scene.id}>
           <SceneForm key={JSON.stringify(scene)} scene={{ ...scene, take }}
-          canNarrate={canNarrate}
+          canNarrate={canNarrate} aiPending={aiPending}
           index={index} busy={busy || !approved} onSave={(fields) =>
             perform('scene', fields, 'Saving scene…', `Scene ${index + 1} saved.`)}
           onRegenerate={() => perform('regenerate-scene', { index }, 'Planning scene…', `Scene ${index + 1} updated.`)}
           onNarrate={() => perform('narrate', { index }, 'Generating narration…', `Scene ${index + 1} narration ready.`)} />
           <SceneVisuals scene={{ ...scene, take, visuals, preview }} index={index}
-            busy={busy || !approved}
+            busy={busy || !approved} aiPending={aiPending}
             onGenerate={() => perform('visuals', { index }, 'Generating visual source…', 'Visual source ready for review.')}
             onSave={(sources) => perform('save-visuals', { index, sources }, 'Saving visual source…', 'Visual source saved.')}
             onRender={() => perform('render-visuals', { index }, 'Rendering scene preview…', 'Scene preview ready.')} />

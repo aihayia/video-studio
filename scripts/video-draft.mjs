@@ -63,7 +63,7 @@ function reviewScenes(result, script) {
   }
 }
 
-export function createVideoDrafts(directory, generate, listVoices, synthesize, renderManim, checkWeb, buildExport) {
+export function createVideoDrafts(directory, generate, listVoices, synthesize, renderManim, checkWeb, buildExport, listModels) {
   let writes = Promise.resolve();
   const file = (id) => join(directory, `${id}.json`);
   const takeDirectory = (draft) => join(directory, draft.id, 'narration', draft.takeSet);
@@ -93,7 +93,19 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
     return snapshot;
   }
 
-  function create(body) {
+  async function aiSelection(value) {
+    if (!['openai', 'gemini'].includes(value?.provider) || typeof value.model !== 'string') {
+      throw new ProjectError(400, 'Choose an AI provider and model.');
+    }
+    const { provider, model } = value;
+    if (provider === 'openai' && !model) return { provider, model };
+    if (!model || !(await listModels(provider)).some(({ id }) => id === model)) {
+      throw new ProjectError(400, 'Choose a model from the available model list.');
+    }
+    return { provider, model };
+  }
+
+  async function create(body) {
     if (!['topic', 'article', 'script'].includes(body.inputType) ||
         !['explainer', 'animated', 'walkthrough'].includes(body.preset)) {
       throw new ProjectError(400, 'Choose a content type and video preset.');
@@ -104,6 +116,7 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
       audience: text(body.audience, 'Audience', 200), language: text(body.language, 'Language', 100),
       duration: duration(body.duration, 'Target duration', 600),
       direction: '', sources: [], script: body.inputType === 'script' ? content : '', approvedScript: null, scenes: [],
+      ...(body.ai !== undefined && { ai: await aiSelection(body.ai) }),
     });
   }
 
@@ -192,20 +205,24 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
     if (action === 'export') return publishExport(draft, origin);
     const { inputType, content, preset, audience, language, duration: targetDuration } = draft;
     const brief = { inputType, content, preset, audience, language, targetDuration };
+    const generateWithSelection = (stage, input) => generate(stage, input, draft.ai);
     let changes;
     let wave;
     let filename;
     let native;
     let artifact;
     switch (action) {
+      case 'ai-settings':
+        changes = { ai: await aiSelection(body.ai) };
+        break;
       case 'research': {
-        const result = await generate('research', brief);
+        const result = await generateWithSelection('research', brief);
         changes = { direction: text(result.direction, 'Research direction', 16000), sources: result.sources };
         break;
       }
       case 'script': {
         const direction = text(body.direction, 'Direction', 16000, false);
-        const result = await generate('script', { ...brief, direction, sources: draft.sources });
+        const result = await generateWithSelection('script', { ...brief, direction, sources: draft.sources });
         changes = { direction, script: text(result.script, 'Script', 24000), approvedScript: null, scenes: [],
           takeSet: draft.voice ? randomUUID() : undefined };
         break;
@@ -222,7 +239,7 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
       case 'scenes': {
         if (draft.approvedScript === null) throw new ProjectError(409, 'Approve the script before generating scenes.');
         if (draft.scenes.length) throw new ProjectError(409, 'The approved script already has a scene plan.');
-        const result = await generate('scenes', { preset, audience, language, targetDuration, approvedScript: draft.approvedScript });
+        const result = await generateWithSelection('scenes', { preset, audience, language, targetDuration, approvedScript: draft.approvedScript });
         changes = { scenes: reviewScenes(result, draft.approvedScript) };
         break;
       }
@@ -257,7 +274,7 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
           throw new ProjectError(404, 'Scene not found.');
         }
         const selected = draft.scenes[body.index];
-        const fields = action === 'scene' ? body : await generate(action, {
+        const fields = action === 'scene' ? body : await generateWithSelection(action, {
           preset, audience, language, approvedScript: draft.approvedScript, scene: selected,
         });
         changes = { scenes: draft.scenes.with(body.index, { ...selected, ...sceneFields(fields) }) };
@@ -297,7 +314,7 @@ export function createVideoDrafts(directory, generate, listVoices, synthesize, r
             narrationUrl: scene.take?.url ?? null };
           changes = { scenes: draft.scenes.with(body.index, { ...scene, preview }) };
         } else {
-          const source = action === 'save-visuals' ? body.sources : await generate('visuals', {
+          const source = action === 'save-visuals' ? body.sources : await generateWithSelection('visuals', {
             preset, audience, language, narration: scene.narration, goal: scene.goal,
             directions: { background: scene.background, manim: scene.manim, web: scene.web },
             frames, fps: draftFps, narrationSeconds: scene.take?.seconds ?? null,

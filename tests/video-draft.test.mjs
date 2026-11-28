@@ -174,6 +174,35 @@ test('the AI adapter requests research with citations and structured script outp
 });
 
 const chrome = process.env.VIDEO_STUDIO_CHROME;
+test('drafts persist the selected model and use it for generation', async (t) => {
+  const selection = { provider: 'gemini', model: 'gemini-test-medium' };
+  const models = [{ id: selection.model, label: 'Gemini test (Medium)' }];
+  const url = await serve(t, async (stage, brief, ai) => {
+    assert.deepEqual(ai, selection);
+    assert.equal(stage, 'script');
+    assert.equal(brief.content, 'Binary search');
+    return { script: 'Split the range in half.' };
+  }, { listAiModels: async (provider) => provider === 'gemini' ? models : [] });
+  const catalog = await fetch(url + '/api/ai-models?provider=gemini');
+  assert.equal(catalog.status, 200);
+  assert.deepEqual(await catalog.json(), models);
+  const base = url + '/api/video-drafts';
+  const post = (path, body) => fetch(base + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const created = await post('', { content: 'Binary search', inputType: 'topic', preset: 'explainer',
+    audience: 'Beginners', language: 'English', duration: 60, ai: selection });
+  assert.equal(created.status, 201);
+  const draft = await created.json();
+  assert.deepEqual(draft.ai, selection);
+  const path = '/' + draft.id;
+  assert.equal((await post(path + '/ai-settings',
+    { revision: draft.revision, ai: { ...selection, model: 'unavailable' } })).status, 400);
+  const updated = await post(path + '/script', { revision: draft.revision, direction: '' });
+  assert.equal(updated.status, 200, await updated.clone().text());
+  assert.equal((await updated.json()).script, 'Split the range in half.');
+  assert.deepEqual((await (await fetch(base + path)).json()).ai, selection);
+});
 test('draft export requires saved previews and preserves the successful MP4 after a stale run', async (t) => {
   let begin;
   let release;
@@ -310,7 +339,8 @@ test('New video takes pasted content through script approval and an editable sce
   const web = '<output></output><div id="overlay" style="position:absolute;left:170px;top:310px;width:20px;height:20px"></div>' +
     '<script>window.drawFrame = (frame) => { document.querySelector("output").textContent = frame;' +
     'document.querySelector("#overlay").style.background = frame === 15 ? "#00ff00" : "#ff00ff"; };</script>';
-  const url = await serve(t, async (stage, draft) => {
+  const url = await serve(t, async (stage, draft, ai) => {
+    assert.deepEqual(ai, { provider: 'gemini', model: stage === 'visuals' ? 'gemini-test-second' : 'gemini-test-first' });
     if (stage === 'research') return { direction: 'Use a concrete example.',
       sources: [{ url: 'https://example.com/source', title: 'Example source' }] };
     if (stage === 'script') return { script: 'This is the draft.' };
@@ -323,6 +353,9 @@ test('New video takes pasted content through script approval and an editable sce
       { ending: 'it.', goal: 'Explain the result', seconds: 1.5, background: 'Dark', manim: '', web: 'Add labels' },
     ] };
   }, {
+    listAiModels: async (provider) => provider === 'gemini' ? [
+      { id: 'gemini-test-first', label: 'Test first' }, { id: 'gemini-test-second', label: 'Test second' },
+    ] : [],
     listNarrationVoices: async () => [{ id: 'kokoro', label: 'Kokoro', language: 'English', available: true }],
     synthesizeNarration: async ({ text }) => oneSecondWave(text.includes('Show') ? 440 : 880),
   });
@@ -332,6 +365,8 @@ test('New video takes pasted content through script approval and an editable sce
   await page.goto(url);
   await page.getByRole('link', { name: 'New video' }).click();
   await page.getByLabel('Your content').fill('Explain a binary search.');
+  await page.getByLabel('AI provider').selectOption('gemini');
+  await page.getByRole('combobox', { name: 'AI model' }).selectOption('gemini-test-first');
   await page.getByRole('button', { name: 'Create draft' }).click();
   await page.getByRole('button', { name: 'Research and suggest direction' }).click();
   await page.getByRole('link', { name: 'Example source' }).waitFor();
@@ -352,6 +387,10 @@ test('New video takes pasted content through script approval and an editable sce
   await page.getByRole('button', { name: 'Generate missing narration' }).click();
   await page.getByText('Scene narration ready.').waitFor();
   await page.reload();
+  await page.waitForFunction(() => document.querySelector('#draft-ai-model')?.value === 'gemini-test-first');
+  await page.getByRole('combobox', { name: 'AI model' }).selectOption('gemini-test-second');
+  await page.getByRole('button', { name: 'Save AI choice' }).click();
+  await page.getByText('AI choice saved.').waitFor();
   await page.waitForFunction(() => document.querySelector('#narration-voice')?.value === 'kokoro');
   const audio = page.getByLabel('Scene 1 narration');
   await audio.evaluate(async (element) => {

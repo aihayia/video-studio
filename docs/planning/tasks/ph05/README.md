@@ -76,7 +76,12 @@ To revise a scene's visual intent, edit its `visual_intent` in `draft/storyboard
 
 Build and start the local editor, then select **New video** or open `http://127.0.0.1:4173/new-video`. Paste a topic, article, or script. Choose a programming explainer, animated concept, or code walkthrough and create the draft.
 
-For AI generation, set `OPENAI_API_KEY` and `VIDEO_STUDIO_OPENAI_MODEL` in the server environment before starting it. Choose a Responses API model that supports web search and Structured Outputs. Generation requests send the relevant draft content to OpenAI. The API key stays in the server process.
+Choose the **AI provider** and **Model** when creating a draft, or use **AI generation** to change the selection for an existing draft. The saved selection applies to research, narration scripts, scene planning, and visual source generation.
+
+- **Gemini via Antigravity.** Install Antigravity CLI and run `agy` in a terminal to sign in with Google. Start Video Studio under the same user account. The model picker reads the Gemini models available to that account. Use **Refresh models** if availability changes.
+- **OpenAI API.** Set `OPENAI_API_KEY` and `VIDEO_STUDIO_OPENAI_MODEL` in the server environment before starting it. Choose a Responses API model that supports web search and Structured Outputs. The API key stays in the server process.
+
+Generation sends the relevant draft content to the selected provider. Script approval still happens in the browser.
 
 Use **Research and suggest direction** to gather sources. Edit the direction, generate or enter a script, and click **Approve script**. **Generate scenes** uses the saved script verbatim. Each scene has editable timing and separate directions for the background, Manim, and live web layers. Save or regenerate a single scene from its card.
 

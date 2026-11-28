@@ -86,6 +86,7 @@ main { max-width: 1496px; margin: auto; padding: 22px clamp(16px, 4vw, 52px) 32p
 .intake-panel blockquote { margin-inline: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .intake-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 0 12px; }
 .intake-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ai-picker-actions { margin-top: 12px; }
 .intake-feedback [role="alert"] { color: #ffadad; }
 .scene-narration { margin-top: 12px; }
 .scene-narration audio { display: block; width: 100%; max-width: 460px; margin-bottom: 8px; }

@@ -13,7 +13,7 @@ import { hookVideo, readHookSource, renderHook as defaultRenderHook, renderInCon
 import { audioVideo, prepareAudioVideo, readWave } from './editor-audio.mjs';
 import { normalizeKeyframes } from '../editor/framing.mjs';
 import { createVideoDrafts } from './video-draft.mjs';
-import { generateVideoDraft } from './video-draft-ai.mjs';
+import { generateVideoDraft, listAiModels as defaultListAiModels } from './video-draft-ai.mjs';
 import { listNarrationVoices as defaultListVoices, synthesizeNarration as defaultSynthesizeNarration } from './draft-speech.mjs';
 import { checkDraftWeb } from './draft-web.mjs';
 import { layerFramePolicy } from '../editor/scene-layer.mjs';
@@ -140,6 +140,7 @@ export function createPreviewServer({
   draftPreviewDirectory,
   videoDraftDirectory = join(root, '.local-render/editor/video-drafts'),
   generateDraft = generateVideoDraft,
+  listAiModels = defaultListAiModels,
   listNarrationVoices = defaultListVoices,
   synthesizeNarration = defaultSynthesizeNarration,
   renderDraftManim = ({ source, frames }) => renderInContainer(source, { label: 'Manim', args: ['--draft-frames', String(frames)] }),
@@ -149,7 +150,7 @@ export function createPreviewServer({
 } = {}) {
   const store = createProjectStore(projectDirectory);
   const videoDrafts = createVideoDrafts(videoDraftDirectory, generateDraft, listNarrationVoices, synthesizeNarration,
-    renderDraftManim, checkDraftLayers, exportDraft);
+    renderDraftManim, checkDraftLayers, exportDraft, listAiModels);
   let exporting = false;
   let rendering = false;
   let renderingDraft = false;
@@ -176,11 +177,18 @@ export function createPreviewServer({
   }
   return createServer(async (request, response) => {
     try {
-      const path = new URL(request.url, 'http://127.0.0.1').pathname;
+      const { pathname: path, searchParams } = new URL(request.url, 'http://127.0.0.1');
       if (path === '/draft-capture') requireLocalEditor(request, 'Open Video Studio locally to capture a draft.');
       if (path === '/api/narration-voices' && request.method === 'GET') {
         requireLocalEditor(request, 'Open Video Studio locally to access narration voices.');
         json(response, 200, await listNarrationVoices());
+        return;
+      }
+      if (path === '/api/ai-models' && request.method === 'GET') {
+        requireLocalEditor(request, 'Open Video Studio locally to access AI models.');
+        const provider = searchParams.get('provider');
+        if (!['openai', 'gemini'].includes(provider)) throw new ProjectError(400, 'Choose a supported AI provider.');
+        json(response, 200, await listAiModels(provider));
         return;
       }
       const draftRoute = /^\/api\/video-drafts(?:\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/([a-z-]+))?)?$/.exec(path);
