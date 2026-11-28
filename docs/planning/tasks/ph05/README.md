@@ -10,6 +10,8 @@ The [first Stage A slice](open-draft-in-editor/plan.md) adds **Open Editor** to 
 
 [Implementation roadmap](../../implementation-plan.md)
 
+The Scene Manager now includes a searchable SVG/HTML Gallery with seven project-authored templates. Add or drop a template onto the transparent canvas to create an independent instance. Canvas, Layers and per-visual timeline clips share selection with the Inspector. Position, dimensions, scale, rotation, opacity, stacking, visibility, lock, source and scene-local frame timing are saved with the revision-checked project. JavaScript and CSS animations seek through the existing sandboxed Web layer runtime. AI reference choices are saved separately and do not create visuals; consuming those references in an AI proposal, Manim instances and exporting the edited composition remain future slices.
+
 | Task | Depends on | Acceptance | Status |
 |---|---|---|---|
 | [PH05-T01 — Open and scrub a pilot in the local frontend](local-preview/plan.md) | PH01 toolchain, PH02 review export | Play the existing pilot and navigate its scenes and captions in a local browser. | Complete |

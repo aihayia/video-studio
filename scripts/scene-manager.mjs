@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 import { ProjectError } from './editor-project.mjs';
 import { sceneFrameCount } from '../editor/draft-export-state.mjs';
+import { validateVisuals } from '../editor/visual-instances.mjs';
+import { visualTemplates } from '../editor/visual-gallery.mjs';
 
 export function createSceneManager(directory, loadDraft) {
   let pending = Promise.resolve();
@@ -60,7 +62,7 @@ export function createSceneManager(directory, loadDraft) {
       }
       return write({
         schemaVersion: 2, id, title: 'Video project', sourceDraftId: id, sourceDraftRevision: draft.revision,
-        approvedScript: draft.approvedScript, width: 360, height: 640, fps: 15,
+        approvedScript: draft.approvedScript, width: 360, height: 640, fps: 15, visuals: [], references: [],
         scenes: draft.scenes.map((scene, index) => ({
           id: scene.id, title: scene.title?.trim() || `Scene ${index + 1}`,
           narration: scene.narration, visualObjective: scene.goal, durationFrames: sceneFrameCount(scene),
@@ -85,9 +87,18 @@ export function createSceneManager(directory, loadDraft) {
           body.titles.some((title) => typeof title !== 'string' || !title.trim())) {
         throw new ProjectError(400, 'Every scene needs a nonempty name.');
       }
-      return write({ ...project, scenes: project.scenes.map((scene, index) => ({
-        ...scene, title: body.titles[index],
-      })) });
+      const visuals = body.visuals ?? project.visuals ?? [];
+      const issue = validateVisuals(visuals, project.scenes);
+      if (issue) throw new ProjectError(400, issue);
+      const references = body.references ?? project.references ?? [];
+      if (!Array.isArray(references) || references.some((id) => !visualTemplates.some((template) => template.id === id))) {
+        throw new ProjectError(400, 'Choose AI references from the Gallery.');
+      }
+      return write({ ...project, visuals, references: [...new Set(references)],
+        scenes: project.scenes.map((scene, index) => {
+          const visualIds = visuals.filter((visual) => visual.sceneId === scene.id).map(({ id }) => id);
+          return { ...scene, title: body.titles[index], visualIds, state: visualIds.length ? 'draft' : 'empty' };
+        }) });
     });
   }
 

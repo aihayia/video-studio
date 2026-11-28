@@ -8,7 +8,7 @@ const fields = [
   ['background', 'Background HTML (optional)'], ['manim', 'Manim Python'], ['web', 'Live web HTML'],
 ];
 
-function LiveLayer({ label, source, frame, fps }) {
+export function LiveLayer({ label, source, frame, fps }) {
   const iframe = useRef(null);
   const [error, setError] = useState('');
   const [readyFrame, setReadyFrame] = useState(null);

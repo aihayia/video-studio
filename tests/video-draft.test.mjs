@@ -43,6 +43,26 @@ test('Scene Manager imports once and preserves saved names and source metadata',
   draft = await (await post(path + '/approve', { revision: draft.revision, script: 'Changed.' })).json();
   assert.deepEqual(await (await post(path + '/open-editor', {})).json(), saved);
   assert.deepEqual(await (await fetch(url + '/api/editor-projects/' + project.id)).json(), saved);
+  const visual = { id: 'visual-one', sceneId: saved.scenes[0].id, templateRef: { id: 'binary-tree', version: 1 },
+    name: 'My tree', engine: 'web', mode: 'live', source: '<div>Tree</div>',
+    x: 10, y: 20, width: 200, height: 150, scale: 1, rotation: 0, opacity: 1,
+    startFrame: 0, durationFrames: 16, zIndex: 0, visible: true, locked: false };
+  const saveVisuals = (visuals, revision) => post('/api/editor-projects/' + project.id,
+    { revision, titles: ['Opening', 'Explanation'], visuals, references: ['binary-tree'] });
+  const response = await saveVisuals([visual, { ...visual, id: 'visual-two', x: 120 }], saved.revision);
+  assert.equal(response.status, 200);
+  const placed = await response.json();
+  assert.equal(placed.visuals.length, 2);
+  assert.deepEqual(placed.scenes[0].visualIds, ['visual-one', 'visual-two']);
+  assert.equal(placed.scenes[0].state, 'draft');
+  assert.equal((await saveVisuals([{ ...visual, durationFrames: 0 }], placed.revision)).status, 400);
+  assert.equal((await saveVisuals([{ ...visual, sceneId: 'missing' }], placed.revision)).status, 400);
+  assert.equal((await saveVisuals([visual, visual], placed.revision)).status, 400);
+  assert.equal((await saveVisuals([{ ...visual, startFrame: 15, durationFrames: 2 }], placed.revision)).status, 400);
+  assert.equal((await saveVisuals([{ ...visual, opacity: 2 }], placed.revision)).status, 400);
+  const reopened = await (await post(path + '/open-editor', {})).json();
+  assert.deepEqual(reopened.visuals, placed.visuals);
+  assert.deepEqual(reopened.references, ['binary-tree']);
 });
 
 async function serve(t, generateDraft, options = {}) {
@@ -194,6 +214,84 @@ test('legacy AI settings reopen with the signed-in Codex default', async (t) => 
 });
 
 const chrome = process.env.VIDEO_STUDIO_CHROME;
+
+test('Gallery creates independent visuals and persists selection edits and references', { skip: !chrome }, async (t) => {
+  const url = await serve(t, async () => ({ scenes: [
+    { ending: 'Tree.', goal: 'Show tree', seconds: 4, background: '', manim: '', web: '' },
+  ] }));
+  const post = async (path, body) => {
+    const response = await fetch(url + '/api/video-drafts' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.ok(response.ok, await response.clone().text());
+    return response.json();
+  };
+  let draft = await post('', { content: 'Tree.', inputType: 'script', preset: 'explainer',
+    audience: 'Beginners', language: 'English', duration: 60 });
+  const path = '/' + draft.id;
+  draft = await post(path + '/approve', { revision: draft.revision, script: draft.script });
+  draft = await post(path + '/scenes', { revision: draft.revision });
+  await post(path + '/open-editor', {});
+  const browser = await chromium.launch({ executablePath: chrome });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await page.goto(url + '/scene-editor?project=' + draft.id);
+  await page.getByRole('button', { name: 'Add Binary Tree', exact: true }).click();
+  await page.locator('iframe[title="Binary Tree layer"][data-ready-frame="0"]').waitFor();
+  const screenshot = await page.getByRole('button', { name: 'Select visual Binary Tree', exact: true }).screenshot();
+  const corner = await page.evaluate(async (data) => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + data;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width; canvas.height = image.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    return Array.from(context.getImageData(8, 8, 1, 1).data).slice(0, 3);
+  }, screenshot.toString('base64'));
+  assert.ok([[37, 44, 46], [52, 62, 64]].some((color) => color.every((value, index) => value === corner[index])),
+    'Empty SVG pixels should show the canvas checkerboard, got ' + corner);
+  await page.getByLabel('Visual name', { exact: true }).fill('Opening tree');
+  await page.getByLabel('Position X', { exact: true }).fill('42');
+  await page.getByRole('button', { name: 'Add Binary Tree', exact: true }).click();
+  assert.equal(await page.getByLabel('Visual name', { exact: true }).inputValue(), 'Binary Tree');
+  const secondCanvas = page.getByRole('button', { name: 'Select visual Binary Tree', exact: true });
+  const bounds = await secondCanvas.boundingBox();
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width / 2 + 10, bounds.y + bounds.height / 2 + 10);
+  await page.mouse.up();
+  assert.notEqual(await page.getByLabel('Position X', { exact: true }).inputValue(), '60');
+  await page.getByRole('button', { name: 'Timeline visual Opening tree', exact: true }).click();
+  assert.equal(await page.getByLabel('Visual name', { exact: true }).inputValue(), 'Opening tree');
+  await page.getByRole('button', { name: 'Layers', exact: true }).click();
+  await page.getByRole('button', { name: 'Select layer Opening tree', exact: true }).click();
+  assert.equal(await page.getByLabel('Position X', { exact: true }).inputValue(), '42');
+  await page.getByRole('button', { name: 'Locked Opening tree', exact: true }).click();
+  assert.equal(await page.getByLabel('Position X', { exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: 'Locked Opening tree', exact: true }).click();
+  await page.getByRole('button', { name: 'Visible Opening tree', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Select visual Opening tree', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Visible Opening tree', exact: true }).click();
+  await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+  await page.getByRole('button', { name: 'Reference Database', exact: true }).click();
+  await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+  await page.reload();
+  await page.getByRole('button', { name: 'Layers', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: /^Select layer / }).count(), 2);
+  await page.getByRole('button', { name: 'Select layer Opening tree', exact: true }).click();
+  assert.equal(await page.getByLabel('Position X', { exact: true }).inputValue(), '42');
+  const saved = await (await fetch(url + '/api/editor-projects/' + draft.id)).json();
+  assert.equal(saved.visuals.length, 2);
+  assert.deepEqual(saved.references, ['database']);
+  assert.equal(saved.visuals[1].name, 'Binary Tree');
+  await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+  await page.getByLabel('Search visuals', { exact: true }).fill('Counter');
+  await page.getByRole('button', { name: 'Add Counter', exact: true }).click();
+  await page.getByRole('button', { name: 'Next frame', exact: true }).click();
+  await page.frameLocator('iframe[title="Counter layer"]').locator('output').filter({ hasText: /^1$/ }).waitFor();
+});
 test('Scene Manager synchronizes selection, saves names and handles stale tabs', { skip: !chrome }, async (t) => {
   const url = await serve(t, async () => ({ scenes: [
     { ending: 'First.', goal: 'Introduce', seconds: 1, background: '', manim: '', web: '' },
@@ -245,9 +343,9 @@ test('Scene Manager synchronizes selection, saves names and handles stale tabs',
   await second.getByRole('alert').filter({ hasText: /another tab/ }).waitFor();
   second.once('dialog', (dialog) => dialog.accept());
   await second.getByRole('button', { name: 'Reload saved project' }).click();
-  await second.waitForFunction(() => document.querySelector('input')?.value === 'Opening');
+  await second.waitForFunction(() => document.querySelector('input[aria-invalid]')?.value === 'Opening');
   await page.reload();
-  await page.waitForFunction(() => document.querySelector('input')?.value === 'Opening');
+  await page.waitForFunction(() => document.querySelector('input[aria-invalid]')?.value === 'Opening');
   assert.equal(await page.getByLabel('Empty canvas for Opening').evaluate((element) =>
     Math.round(element.getBoundingClientRect().height / element.getBoundingClientRect().width * 100)), 178);
   await page.getByLabel('Scene name', { exact: true }).fill(' ');
@@ -255,7 +353,7 @@ test('Scene Manager synchronizes selection, saves names and handles stale tabs',
   await page.getByLabel('Scene name', { exact: true }).fill('Opening');
   await page.getByRole('link', { name: 'Source draft' }).click();
   await page.getByRole('button', { name: 'Open Editor', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('input')?.value === 'Opening');
+  await page.waitForFunction(() => document.querySelector('input[aria-invalid]')?.value === 'Opening');
 });
 test('drafts persist the selected model and use it for generation', async (t) => {
   const selection = { provider: 'gemini', model: 'gemini-test-medium' };

@@ -8,7 +8,8 @@ export function frameTimecode(frame, fps) {
     .map((value) => String(value).padStart(2, '0')).join(':');
 }
 
-export function SceneTimeline({ scenes, titles, fps, ranges, selected, frame, onSeek, onSelect }) {
+export function SceneTimeline({ scenes, titles, fps, ranges, selected, frame, onSeek, onSelect,
+  visuals = [], selectedVisual, onSelectVisual }) {
   const viewport = useRef(null);
   const [width, setWidth] = useState(800);
   const [zoom, setZoom] = useState(1);
@@ -42,7 +43,7 @@ export function SceneTimeline({ scenes, titles, fps, ranges, selected, frame, on
         value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
     </div>
     <div className="scene-timeline-scroll" ref={viewport}>
-      <div className="scene-timeline-content" style={{ width: contentWidth + 120 }}>
+      <div className="scene-timeline-content" style={{ width: contentWidth + 120, gridAutoRows: '44px' }}>
         <div className="scene-timeline-track-label">Time</div>
         <div className="scene-time-ruler" role="slider" tabIndex={0} aria-label="Project playhead"
           aria-valuemin={0} aria-valuemax={total - 1} aria-valuenow={frame}
@@ -66,6 +67,20 @@ export function SceneTimeline({ scenes, titles, fps, ranges, selected, frame, on
             <span>{(scene.durationFrames / fps).toFixed(2)} s</span>
           </button>)}
         </div>
+        {visuals.map((visual) => {
+          const sceneIndex = scenes.findIndex(({ id }) => id === visual.sceneId);
+          return <React.Fragment key={visual.id}>
+            <div className="scene-timeline-track-label">{visual.engine} · {visual.name}</div>
+            <div className="scene-timeline-lane">
+              <button aria-label={'Timeline visual ' + visual.name} aria-pressed={selectedVisual === visual.id}
+                style={{ left: (ranges[sceneIndex].start + visual.startFrame) * pixelsPerFrame,
+                  width: visual.durationFrames * pixelsPerFrame }}
+                onClick={() => { onSeek(ranges[sceneIndex].start + visual.startFrame); onSelectVisual(visual.id); }}>
+                <strong>{visual.name}</strong>
+              </button>
+            </div>
+          </React.Fragment>;
+        })}
         <div className="scene-timeline-playhead" style={{ left: 120 + frame * pixelsPerFrame }} aria-hidden="true" />
       </div>
     </div>

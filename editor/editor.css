@@ -131,7 +131,25 @@ main { max-width: 1496px; margin: auto; padding: 22px clamp(16px, 4vw, 52px) 32p
 .scene-editor-panel p { font-size: 14px; color: var(--muted); }
 .scene-editor-panel.intake-panel { border-radius: 0; margin: 0; border-top: 0; border-bottom: 0; }
 .scene-editor-canvas-panel { padding: 16px 24px; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; justify-items: center; min-width: 0; min-height: 0; overflow: auto; }
-.scene-editor-canvas { height: 100%; width: auto; max-height: 444px; max-width: 100%; border: 1px solid var(--border); }
+.scene-editor-canvas { position: relative; isolation: isolate; overflow: hidden; height: 100%; width: auto; max-height: 444px; max-width: 100%; border: 1px solid var(--border); }
+.visual-library { padding: 12px; }
+.visual-library label { display: grid; gap: 6px; margin: 12px 0; font-size: 12px; }
+.visual-library input, .visual-library select { width: 100%; box-sizing: border-box; background: var(--panel); color: inherit; border: 1px solid var(--border); padding: 8px; border-radius: 5px; }
+.visual-library-tabs { display: flex; gap: 6px; }
+.visual-gallery { display: grid; gap: 12px; }
+.visual-gallery article { display: grid; gap: 7px; border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+.visual-gallery article button { padding: 6px; font-size: 12px; }
+.visual-gallery-preview { height: 88px; pointer-events: none; }
+.visual-gallery-preview iframe, .canvas-visual iframe { color-scheme: light; border: 0; width: 100%; height: 100%; pointer-events: none; }
+.canvas-visual { position: absolute; cursor: move; touch-action: none; }
+.canvas-visual[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.canvas-visual .scene-layer-error { position: absolute; inset: 0; padding: 8px; font-size: 12px; overflow: auto; }
+.visual-layer-row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+.visual-layer-row button:first-child { width: 100%; }
+.visual-layer-row button { padding: 7px; font-size: 12px; }
+.visual-transform-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.visual-transform-fields label { min-width: 0; font-size: 12px; }
+.scene-editor-timeline .scene-timeline-scroll { max-height: 210px; }
 .scene-editor-copy { white-space: pre-wrap; overflow-wrap: anywhere; }
 .scene-editor-timeline { min-width: 0; border-top: 1px solid var(--border); padding: 20px 24px; }
 .scene-timeline-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
