@@ -3,7 +3,11 @@ import { createRoot } from 'react-dom/client';
 import { Captions, ExportResult, FramingForm, HookAudioForm, HookForm, Preview, SubtitleForm, Timeline, TrimForm } from './panels.jsx';
 import { framingAt, normalizeKeyframes } from './framing.mjs';
 import { sceneAt, sourceFrame, usePlayback } from './playback.js';
+import { NewVideo } from './new-video.jsx';
+import { SceneManager } from './scene-manager.jsx';
+import { DraftCapture } from './scene-visuals.jsx';
 import './editor.css';
+import './editor-layout.css';
 
 async function loadProject(signal) {
   const response = await fetch('/pilot', { signal });
@@ -341,6 +345,7 @@ function Editor() {
           </p>
         </div>
         <div className="export-controls">
+          <a className="new-video-link" href="/new-video">New video</a>
           <button id="export-video" type="button" disabled={!canExport} onClick={exportProject}
             title={needsSave ? 'Save changes before exporting' : 'Export the saved revision'}>Export MP4</button>
         </div>
@@ -372,4 +377,24 @@ function Editor() {
   </>;
 }
 
-createRoot(document.getElementById('root')).render(<Editor />);
+function DraftPreview() {
+  useEffect(() => {
+    document.title = 'Video Studio · Draft preview';
+  }, []);
+  return (
+    <main className="draft-review">
+      <div className="project-heading">
+        <h1>Draft preview</h1>
+        <a href="/">Pilot editor</a>
+      </div>
+      <video aria-label="Draft video" controls playsInline preload="metadata" src="/draft-preview/video">
+        <track kind="captions" label="Captions" src="/draft-preview/captions.vtt" />
+      </video>
+    </main>
+  );
+}
+
+const pages = { '/draft-preview': DraftPreview, '/new-video': NewVideo, '/draft-capture': DraftCapture,
+  '/scene-editor': SceneManager };
+const Page = pages[window.location.pathname] ?? Editor;
+createRoot(document.getElementById('root')).render(<Page />);

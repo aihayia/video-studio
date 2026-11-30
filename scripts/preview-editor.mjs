@@ -4,18 +4,30 @@ import { mkdir, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import { createProjectStore, ProjectError } from './editor-project.mjs';
 import { exportRevision } from './editor-export.mjs';
-import { hookVideo, readHookSource, renderHook as defaultRenderHook } from './editor-hook.mjs';
+import { hookVideo, readHookSource, renderHook as defaultRenderHook, renderInContainer } from './editor-hook.mjs';
 import { audioVideo, prepareAudioVideo, readWave } from './editor-audio.mjs';
 import { normalizeKeyframes } from '../editor/framing.mjs';
+import { createVideoDrafts } from './video-draft.mjs';
+import { createSceneManager } from './scene-manager.mjs';
+import { generateVideoDraft, listAiModels as defaultListAiModels } from './video-draft-ai.mjs';
+import { listNarrationVoices as defaultListVoices, synthesizeNarration as defaultSynthesizeNarration } from './draft-speech.mjs';
+import { checkDraftWeb } from './draft-web.mjs';
+import { layerFramePolicy } from '../editor/scene-layer.mjs';
+import { buildDraftExport } from './draft-export.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const editorBuild = join(root, 'editor/dist');
 const videoName = 'database-index-clean-preview.mp4';
 const captionName = 'database-index-synthetic.vtt';
+const draftMedia = [
+  ['/draft-preview/video', 'storyboard-preview-narrated.mp4', 'video/mp4'],
+  ['/draft-preview/captions.vtt', 'captions.vtt', 'text/vtt; charset=utf-8'],
+];
 const storyboard = join(root, 'docs/planning/tasks/ph02/storyboard/plan.md');
 const profiles = join(root, 'configs/render_profiles/defaults.toml');
 
@@ -24,11 +36,11 @@ function selectedVideo(projectDirectory, originalVideo, { hook, hookAudio }) {
   return hook ? hookVideo(projectDirectory, hook) : originalVideo;
 }
 
-function requireLocalEditor(request) {
+function requireLocalEditor(request, message = 'Open the local editor to edit the Hook.') {
   const { host, origin } = request.headers;
   if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host ?? '') ||
       (origin && origin !== `http://${host}`)) {
-    throw new ProjectError(403, 'Open the local editor to edit the Hook.');
+    throw new ProjectError(403, message);
   }
 }
 
@@ -126,11 +138,25 @@ function json(response, status, value, head = false) {
 export function createPreviewServer({
   mediaDirectory = join(root, '.local-render/database-index'),
   projectDirectory = join(root, '.local-render/editor/database-index'),
+  draftPreviewDirectory,
+  videoDraftDirectory = join(root, '.local-render/editor/video-drafts'),
+  generateDraft = generateVideoDraft,
+  listAiModels = defaultListAiModels,
+  listNarrationVoices = defaultListVoices,
+  synthesizeNarration = defaultSynthesizeNarration,
+  renderDraftManim = ({ source, frames }) => renderInContainer(source, { label: 'Manim', args: ['--draft-frames', String(frames)] }),
+  checkDraftLayers = checkDraftWeb,
+  exportDraft = (options) => buildDraftExport({ root, ...options }),
   renderHook = defaultRenderHook,
 } = {}) {
   const store = createProjectStore(projectDirectory);
+  const videoDrafts = createVideoDrafts(videoDraftDirectory, generateDraft, listNarrationVoices, synthesizeNarration,
+    renderDraftManim, checkDraftLayers, exportDraft, listAiModels);
+  const sceneManager = createSceneManager(videoDraftDirectory, videoDrafts.load);
   let exporting = false;
   let rendering = false;
+  let renderingDraft = false;
+  let exportingDraft = false;
   const originalVideo = join(mediaDirectory, videoName);
   const loadPilot = () => pilot(mediaDirectory, projectDirectory, store);
   async function prepareCombination(take, hook, wave) {
@@ -143,9 +169,72 @@ export function createPreviewServer({
     ['/', [join(editorBuild, 'index.html'), 'text/html; charset=utf-8']],
     ['/media/video', [join(mediaDirectory, videoName), 'video/mp4']],
   ]);
+  routes.set('/new-video', routes.get('/'));
+  routes.set('/scene-editor', routes.get('/'));
+  routes.set('/draft-capture', routes.get('/'));
+  if (draftPreviewDirectory) {
+    routes.set('/draft-preview', routes.get('/'));
+    for (const [path, filename, type] of draftMedia) {
+      routes.set(path, [join(draftPreviewDirectory, filename), type]);
+    }
+  }
   return createServer(async (request, response) => {
     try {
-      const path = new URL(request.url, 'http://127.0.0.1').pathname;
+      const { pathname: path, searchParams } = new URL(request.url, 'http://127.0.0.1');
+      if (path === '/draft-capture') requireLocalEditor(request, 'Open Video Studio locally to capture a draft.');
+      if (path === '/api/narration-voices' && request.method === 'GET') {
+        requireLocalEditor(request, 'Open Video Studio locally to access narration voices.');
+        json(response, 200, await listNarrationVoices());
+        return;
+      }
+      if (path === '/api/ai-models' && request.method === 'GET') {
+        requireLocalEditor(request, 'Open Video Studio locally to access AI models.');
+        const provider = searchParams.get('provider');
+        if (!['codex', 'gemini'].includes(provider)) throw new ProjectError(400, 'Choose a supported AI provider.');
+        json(response, 200, await listAiModels(provider));
+        return;
+      }
+      const draftRoute = /^\/api\/video-drafts(?:\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/([a-z-]+))?)?$/.exec(path);
+      const projectRoute = /^\/api\/editor-projects\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(path);
+      if (projectRoute) {
+        requireLocalEditor(request, 'Open Video Studio locally to access scene projects.');
+        if (request.method === 'GET') json(response, 200, await sceneManager.load(projectRoute[1]));
+        else if (request.method === 'POST') {
+          json(response, 200, await sceneManager.save(projectRoute[1], (await readJson(request)) ?? {}));
+        } else response.writeHead(405, { Allow: 'GET, POST' }).end();
+        return;
+      }
+      if (draftRoute) {
+        requireLocalEditor(request, 'Open Video Studio locally to access video drafts.');
+        const [, id, action] = draftRoute;
+        if (id && action === 'open-editor' && request.method === 'POST') {
+          await readJson(request);
+          json(response, 200, await sceneManager.open(id));
+          return;
+        }
+        if (request.method === 'GET' && id && !action) {
+          json(response, 200, await videoDrafts.load(id));
+        } else if (request.method === 'POST' && (!id || action)) {
+          const body = (await readJson(request)) ?? {};
+          const render = action === 'render-visuals';
+          const exportVideo = action === 'export';
+          if (render && renderingDraft) throw new ProjectError(409, 'A draft scene render is already running.');
+          if (exportVideo && exportingDraft) throw new ProjectError(409, 'A draft export is already running.');
+          if (render) renderingDraft = true;
+          if (exportVideo) exportingDraft = true;
+          try {
+            const origin = `http://127.0.0.1:${request.socket.localPort}`;
+            const draft = id ? await videoDrafts.update(id, action, body, origin) : await videoDrafts.create(body);
+            json(response, id ? 200 : 201, draft);
+          } finally {
+            if (render) renderingDraft = false;
+            if (exportVideo) exportingDraft = false;
+          }
+        } else {
+          response.writeHead(405, { Allow: id && !action ? 'GET' : 'POST' }).end();
+        }
+        return;
+      }
       if (path === '/pilot/hook-audio' && ['PUT', 'DELETE'].includes(request.method)) {
         requireLocalEditor(request);
         const snapshot = await store.load();
@@ -278,7 +367,14 @@ export function createPreviewServer({
       const asset = /^\/assets\/(index-[a-zA-Z0-9_-]+\.(js|css))$/.exec(path);
       const hook = /^\/media\/hook\/([a-f0-9]{32})\.mp4$/.exec(path);
       const audio = /^\/media\/hook-audio\/([a-f0-9]{32})\/(original|[a-f0-9]{32})\.mp4$/.exec(path);
-      const route = download ? [
+      const narration = /^\/api\/video-drafts\/([a-f0-9-]{36})\/audio\/([a-f0-9-]{36})\/(scene-scene-[1-9][0-9]*\.wav)$/.exec(path);
+      const manim = /^\/api\/video-drafts\/([a-f0-9-]{36})\/manim\/([a-f0-9-]{36})\.webm$/.exec(path);
+      const draftExport = /^\/api\/video-drafts\/([a-f0-9-]{36})\/exports\/([a-f0-9-]{36})\.(mp4|vtt)$/.exec(path);
+      if (narration || manim || draftExport) requireLocalEditor(request, 'Open Video Studio locally to play draft media.');
+      const route = draftExport ? [await videoDrafts.exportFile(...draftExport.slice(1)),
+        draftExport[3] === 'mp4' ? 'video/mp4' : 'text/vtt; charset=utf-8']
+        : manim ? [await videoDrafts.manimFile(...manim.slice(1)), 'video/webm']
+        : narration ? [await videoDrafts.narrationFile(...narration.slice(1)), 'audio/wav'] : download ? [
         join(mediaDirectory, 'exports', download[1], download[2]),
         download[3] === 'mp4' ? 'video/mp4' : 'text/vtt; charset=utf-8',
       ] : asset ? [
@@ -288,7 +384,7 @@ export function createPreviewServer({
         : audio ? [audioVideo(projectDirectory, audio[1], audio[2]), 'video/mp4'] : routes.get(path);
       const info = route && await fileInfo(route[0]);
       if (!info) {
-        if (path === '/') {
+        if (path === '/' || path === '/new-video' || path === '/scene-editor' || path === '/draft-capture' || (path === '/draft-preview' && draftPreviewDirectory)) {
           response.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
             .end('Editor build missing. Run npm ci and npm run build from the repository root.');
           return;
@@ -299,7 +395,9 @@ export function createPreviewServer({
       const headers = { 'Content-Type': route[1], 'Content-Length': info.size };
       let range;
       if (download) headers['Content-Disposition'] = `attachment; filename="${download[2]}"`;
-      if (route[1] === 'video/mp4') {
+      if (narration || manim || draftExport) headers['Cache-Control'] = 'no-store';
+      if (path === '/new-video' || path === '/draft-capture') headers['Content-Security-Policy'] = layerFramePolicy;
+      if (route[1] === 'video/mp4' || narration || manim) {
         headers['Accept-Ranges'] = 'bytes';
         if (request.headers.range) {
           range = byteRange(request.headers.range, info.size);
@@ -325,8 +423,25 @@ export function createPreviewServer({
 }
 
 if (import.meta.main) {
-  const port = Number(process.env.PORT || 4173);
-  createPreviewServer().listen(port, '127.0.0.1', () => {
-    process.stdout.write(`Video Studio preview: http://127.0.0.1:${port}\n`);
-  });
+  try {
+    const { values } = parseArgs({ options: { 'draft-preview': { type: 'string' } } });
+    const draftPreviewDirectory = values['draft-preview'];
+    if (draftPreviewDirectory !== undefined) {
+      if (!draftPreviewDirectory.trim()) throw new Error('Pass a bundle directory to --draft-preview.');
+      for (const [, filename] of draftMedia) {
+        const path = join(draftPreviewDirectory, filename);
+        if (!(await fileInfo(path).catch(() => null))?.size) {
+          throw new Error(`Draft preview file missing, empty or inaccessible: ${path}`);
+        }
+      }
+    }
+    const port = Number(process.env.PORT || 4173);
+    createPreviewServer({ draftPreviewDirectory }).listen(port, '127.0.0.1', () => {
+      process.stdout.write(`Video Studio preview: http://127.0.0.1:${port}\n`);
+      if (draftPreviewDirectory) process.stdout.write(`Draft preview: http://127.0.0.1:${port}/draft-preview\n`);
+    });
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  }
 }

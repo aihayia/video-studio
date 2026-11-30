@@ -12,14 +12,14 @@ export function hookVideo(projectDirectory, id) {
   return join(projectDirectory, 'hooks', id, 'video.mp4');
 }
 
-async function renderInContainer(source, id) {
-  const container = `video-studio-hook-${id}`;
+export async function renderInContainer(source, { label = 'Hook', args = [] } = {}) {
+  const container = `video-studio-manim-${randomUUID().replaceAll('-', '')}`;
   const process = run('docker', [
     'run', '--rm', '-i', '--name', container, '--pull=never', '--network=none',
     '--read-only', '--tmpfs', '/tmp:rw,nosuid,nodev,size=512m,mode=1777',
     '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65534:65534',
     '--memory=1g', '--cpus=2', '--pids-limit=128', '--env', 'HOME=/tmp',
-    '--env', 'OPENBLAS_NUM_THREADS=2', 'video-studio-hook:local',
+    '--env', 'OPENBLAS_NUM_THREADS=2', 'video-studio-hook:local', ...args,
   ], { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024, timeout: 180_000, windowsHide: true });
   process.child.stdin.on('error', () => {});
   process.child.stdin.end(source, 'utf8');
@@ -27,12 +27,12 @@ async function renderInContainer(source, id) {
     return (await process).stdout;
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 125) {
-      throw new ProjectError(503, 'Start Docker and build the Hook worker image before rendering.');
+      throw new ProjectError(503, 'Start Docker and build the local Manim worker image before rendering.');
     }
     if (error.killed || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-      throw new ProjectError(422, 'The Hook render exceeded its time or output limit.');
+      throw new ProjectError(422, `The ${label} render exceeded its time or output limit.`);
     }
-    throw new ProjectError(422, error.stderr?.toString().trim().slice(-4000) || 'The Hook render failed.');
+    throw new ProjectError(422, error.stderr?.toString().trim().slice(-4000) || `The ${label} render failed.`);
   } finally {
     if (process.child.killed) {
       await run('docker', ['rm', '-f', container], { timeout: 10_000, windowsHide: true }).catch(() => {});
@@ -58,7 +58,7 @@ export async function renderHook({ root, cleanVideo, source, output }) {
   const [ffmpeg, ffprobe] = await findFFmpeg(root);
   if (!ffmpeg || !ffprobe) throw new ProjectError(503, 'FFmpeg and FFprobe are required to replace the Hook.');
   const picture = join(dirname(output), 'hook.mp4');
-  await writeFile(picture, await renderInContainer(source, randomUUID().replaceAll('-', '')));
+  await writeFile(picture, await renderInContainer(source));
   try {
     const hookStreams = await streamsOf(ffprobe, picture);
     if (!matchesPortrait(hookStreams.find(({ codec_type }) => codec_type === 'video'), 150)) {

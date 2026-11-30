@@ -43,6 +43,48 @@ test('pilot metadata and video byte ranges are served locally', async (t) => {
   assert.equal((await fetch(`${url}/.git/config`)).status, 404);
 });
 
+async function draftBundle(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'video-draft-preview-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await copyFile(join(pilotMediaDirectory, 'database-index-clean-preview.mp4'),
+    join(directory, 'storyboard-preview-narrated.mp4'));
+  await writeFile(join(directory, 'captions.vtt'),
+    'WEBVTT\n\n00:00:05.000 --> 00:00:08.000\nDraft narration cue.\n');
+  return directory;
+}
+
+test('draft review serves only the selected bundle and preserves the pilot', async (t) => {
+  const draftPreviewDirectory = await draftBundle(t);
+  const url = await serve(t, { draftPreviewDirectory });
+  assert.equal((await fetch(url + '/draft-preview')).status, 200);
+  const video = await fetch(url + '/draft-preview/video', { headers: { Range: 'bytes=4-7' } });
+  assert.equal(video.status, 206);
+  assert.equal(await video.text(), 'ftyp');
+  const captions = await fetch(url + '/draft-preview/captions.vtt');
+  assert.match(captions.headers.get('content-type'), /^text\/vtt/);
+  assert.match(await captions.text(), /Draft narration cue/);
+  assert.equal((await fetch(url + '/draft-preview/storyboard.json')).status, 404);
+  assert.equal((await fetch(url + '/')).status, 200);
+  assert.equal((await (await fetch(url + '/pilot')).json()).available, true);
+  const unconfigured = await serve(t);
+  for (const path of ['/draft-preview', '/draft-preview/video', '/draft-preview/captions.vtt']) {
+    assert.equal((await fetch(unconfigured + path)).status, 404);
+  }
+});
+
+test('draft review CLI identifies an incomplete bundle at startup', async (t) => {
+  const directory = await draftBundle(t);
+  const paths = [join(directory, 'captions.vtt'), join(directory, 'storyboard-preview-narrated.mp4')];
+  for (const path of paths) {
+    await rm(path);
+    await assert.rejects(
+      run(process.execPath, ['scripts/preview-editor.mjs', '--draft-preview', directory], { timeout: 5000 }),
+      (error) => error.code === 1 && error.stderr.includes(path),
+    );
+    await writeFile(path, 'placeholder');
+  }
+});
+
 test('subtitle revisions round-trip and reject stale or invalid edits', async (t) => {
   const url = await serve(t);
   const load = async () => (await fetch(`${url}/pilot`)).json();
@@ -73,6 +115,30 @@ test('subtitle revisions round-trip and reject stale or invalid edits', async (t
 });
 
 const chrome = process.env.VIDEO_STUDIO_CHROME;
+
+test('draft review plays, seeks and toggles its caption track', { skip: !chrome }, async (t) => {
+  const url = await serve(t, { draftPreviewDirectory: await draftBundle(t) });
+  const browser = await chromium.launch({ executablePath: chrome });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(url + '/draft-preview');
+  await page.getByRole('heading', { name: 'Draft preview' }).waitFor();
+  assert.equal(await page.title(), 'Video Studio · Draft preview');
+  const video = page.locator('video[controls]');
+  await video.evaluate(async (element) => {
+    await element.play();
+    element.pause();
+    element.currentTime = 6;
+  });
+  await page.waitForFunction(() => {
+    const video = document.querySelector('video');
+    return !video.seeking && video.currentTime === 6;
+  });
+  await video.evaluate((element) => { element.textTracks[0].mode = 'showing'; });
+  await page.waitForFunction(() => document.querySelector('video').textTracks[0].activeCues?.[0]?.text === 'Draft narration cue.');
+  await video.evaluate((element) => { element.textTracks[0].mode = 'disabled'; });
+  assert.equal(await video.evaluate((element) => element.textTracks[0].mode), 'disabled');
+});
 
 function wavTone(seconds) {
   const wav = Buffer.alloc(44 + 16000 * seconds);

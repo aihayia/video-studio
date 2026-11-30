@@ -25,10 +25,19 @@ export async function findFFmpeg(root) {
   ]);
 }
 
+export function findChrome() {
+  return findTool([process.env.VIDEO_STUDIO_CHROME,
+    join(process.env.ProgramFiles ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')]);
+}
+
+export function findPython(root) {
+  return findTool([process.env.VIDEO_STUDIO_PYTHON, join(root, '.local-render/venv/Scripts/python.exe')]);
+}
+
 async function toolchain(root) {
   const [python, chrome, [ffmpeg, ffprobe]] = await Promise.all([
-    findTool([process.env.VIDEO_STUDIO_PYTHON, join(root, '.local-render/venv/Scripts/python.exe')]),
-    findTool([process.env.VIDEO_STUDIO_CHROME, join(process.env.ProgramFiles ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')]),
+    findPython(root),
+    findChrome(),
     findFFmpeg(root),
   ]);
   if (!python || !chrome || !ffmpeg || !ffprobe) {
