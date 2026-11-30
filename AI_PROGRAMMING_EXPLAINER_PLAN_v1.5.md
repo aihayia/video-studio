@@ -1,6 +1,6 @@
 # KẾ HOẠCH TRIỂN KHAI – AI PROGRAMMING EXPLAINER VIDEO
 
-> Tài liệu thiết kế và triển khai MVP | Phiên bản 1.4 — Hybrid Rendering, Multi-layer Animation và Two-level Animation
+> Tài liệu thiết kế và triển khai MVP | Phiên bản 1.5 — Scene-based Editor & Reusable Visual Library
 
 ## 1. Tổng quan dự án
 
@@ -26,7 +26,7 @@ Xây dựng quy trình sản xuất video giải thích kiến thức lập trì
 | Animation | 2D, 2.5D, 3D cơ bản |
 | Điều khiển AI | Coding Agent + Skills |
 | Render | Local; hybrid: live web + pre-rendered Manim |
-| Giao diện chỉnh sửa | Editor local tối thiểu: preview, timeline, layer, code, audio; không cần dashboard quản trị |
+| Giao diện chỉnh sửa | Scene-based Editor: Gallery, canvas đa layer, inspector, timeline project/scene, AI editing, audio riêng; không cần dashboard quản trị |
 | Mức độ tự động | Bán tự động, có người duyệt |
 
 MVP ưu tiên chất lượng video thành phẩm hơn mức độ tự động hóa.
@@ -482,7 +482,7 @@ Manim render layer trong suốt (ưu tiên PNG sequence cho PoC; kiểm tra alph
 
 ### 10.7. Visual Video Editor Module
 
-Mục tiêu: chỉnh sửa video đã được AI tạo mà không phải chạy lại toàn bộ pipeline. Tận dụng code phù hợp từ HyperFrames cho giao diện và thao tác editor, tự viết test mới. Editor không chịu trách nhiệm sáng tạo animation hay thực thi renderer.
+Mục tiêu: mở Editor ngay sau khi script hoàn thành, xây dựng visual cho từng scene từ Gallery hoặc AI, đồng thời chỉnh sửa video mà không phải chạy lại toàn bộ pipeline. Tận dụng code phù hợp từ HyperFrames cho giao diện và thao tác editor, tự viết test mới. Editor không chịu trách nhiệm sáng tạo animation hay thực thi renderer.
 
 | Chức năng | MVP | Mở rộng |
 |---|---|---|
@@ -531,8 +531,8 @@ interface VisualLayer {
 }
 ```
 
-- Dùng frame nguyên trên timeline project, interval hiển thị `[startFrame, startFrame + durationFrames)`; keyframe dùng frame tương đối của layer trên timeline, không phải frame nguồn.
-- `localFrame = globalFrame - startFrame`; thời gian nội bộ = `sourceInFrame + localFrame * playbackRate` với source đã chuẩn hóa về project FPS. Adapter xử lý lấy mẫu frame và kiểm tra giới hạn nguồn; MVP chỉ playbackRate dương, không tự loop.
+- Dùng frame nguyên; `startFrame` của visual thuộc scene là tương đối với scene, còn manifest đưa vào compositor được biên dịch sang frame tuyệt đối của project. Interval hiển thị `[startFrame, startFrame + durationFrames)`; keyframe dùng frame tương đối của layer, không phải frame nguồn.
+- `localFrame = globalFrame - (sceneStartFrame + startFrame)` đối với visual thuộc scene; nếu manifest đã biên dịch sang frame tuyệt đối thì `localFrame = globalFrame - absoluteStartFrame`; thời gian nội bộ = `sourceInFrame + localFrame * playbackRate` với source đã chuẩn hóa về project FPS. Adapter xử lý lấy mẫu frame và kiểm tra giới hạn nguồn; MVP chỉ playbackRate dương, không tự loop.
 - External transform được nội suy độc lập với playbackRate. Tọa độ pixel gốc trên trái; scale là hệ số, rotation là độ, opacity 0–1, pivot là tọa độ local của layer. Mặc định position (0,0), scale (1,1), rotation 0, opacity 1; pivot trung tâm layer. Dùng cùng quy tắc nội suy và transform ở preview/export. Keyframe ngoài khoảng layer không hợp lệ.
 - Internal animation giữ logic native: ví dụ Manim làm node phát sáng; editor đồng thời di chuyển cả cây từ trái sang phải. HTML/SVG chỉ chỉnh riêng đối tượng trực tiếp khi source/runtime cung cấp ID hoặc property có thể truy cập; không giả định mọi code đều tự động editable ở cấp object.
 - Pre-rendered layer có thể di chuyển, xoay, scale, fade, trim, đổi tốc độ và keyframe mà không render lại nội dung bên trong. Sửa node, material, camera 3D hoặc logic native cần render lại layer tương ứng. Có thể tách nhóm đối tượng thành nhiều artifact alpha nếu cần điều khiển độc lập; không tách mọi đối tượng mặc định.
@@ -552,6 +552,155 @@ interface VisualLayer {
 | Audio/subtitle | Cập nhật track; chỉ tạo lại voiceover nếu nội dung thay đổi |
 
 Cache tách **internal artifact cache** khỏi **composition cache**; thay đổi external transform không làm đổi internal cache key trừ khi thay đổi đầu vào nội bộ. Final export dùng revision project đã lưu, cùng FPS, timeline, nguồn và phép transform với preview. Renderer/compositor độc lập editor; HyperFrames chỉ là nguồn code editor, OpenMontage chỉ là nguồn code pre-production. AI chỉnh sửa qua cùng contract như người dùng, có validation và revision check.
+
+### 10.10. Scene-based Editor và Visual Gallery
+
+**Bối cảnh triển khai:** Người dùng đã hoàn thành chức năng tạo script. Không viết lại module này. Kiểm tra interface và dữ liệu thực tế của project để kết nối sang Editor; tài liệu không xác nhận code hiện tại đã có scene breakdown hay các chức năng khác.
+
+#### 10.10.1. Bố cục giao diện
+
+| Khu vực | Trách nhiệm |
+|---|---|
+| Top toolbar | Project, save, undo/redo, preview, export |
+| Scene strip | Thumbnail, tên, duration, chọn scene, nút + Add Scene, kéo sắp xếp |
+| Left panel | Visual Gallery: tìm kiếm, lọc engine/category, preview, kéo thả; tab Layers hiển thị visual của scene đang chọn |
+| Center canvas | Hiển thị đồng thời mọi visual đang hoạt động tại playhead; chọn, kéo, resize, xoay visual |
+| Right inspector | Transform, timing, parameters, keyframes, source code, Modify with AI; khi không chọn visual hiển thị thông tin scene và narration |
+| Bottom timeline | Chuyển Project Timeline/Scene Timeline, playback, visual clips, audio tracks, playhead |
+
+Canvas hiển thị đúng aspect ratio project. Tọa độ kéo thả và transform phải quy đổi từ viewport zoom/pan về tọa độ canvas thực. Không dùng thứ tự DOM hay thứ tự danh sách Gallery để suy ra zIndex của visual đã đặt.
+
+#### 10.10.2. Luồng tạo scene
+
+1. Từ màn hình Script, người dùng chọn mở Editor. Nếu script có scene breakdown thì nhập các scene hiện có; nếu chưa có, thực hiện scene breakdown trước khi mở hoặc ngay trong Editor. Không tự tạo lại script.
+2. Khởi tạo mỗi scene với ID, tên, narration, visual objective, duration ước tính, background, transition và danh sách visual rỗng. Việc mở lại project không tạo trùng scene, không ghi đè visual đã chỉnh.
+3. `+ Add Scene`: thêm scene trống sau scene đang chọn (hoặc cuối project nếu chưa chọn), cho phép nhập tên, narration và duration; chọn scene mới ngay sau khi thêm.
+4. `Duplicate Scene`: sao chép visual instances, source/parameters, keyframes, background; cấp ID mới và remap tham chiếu nội bộ. Audio project-level không tự nhân đôi; nếu người dùng chọn copy audio gắn scene, tạo clip mới riêng.
+5. Hỗ trợ xóa, đổi thứ tự, đổi duration và split tại playhead. Split phải giữ đúng khoảng visual đang hiển thị, source offset và keyframe đã cắt; cảnh báo nếu narration/audio cần điều chỉnh. Không âm thầm cắt nội dung khi giảm duration.
+6. Chọn scene cập nhật canvas, layers, inspector, scene timeline và playhead; không tự gọi AI.
+
+Scene có thể tồn tại ở trạng thái empty, draft hoặc ready; không yêu cầu có visual mới cho phép lưu hoặc chuyển sang scene khác. AI tạo visual theo yêu cầu người dùng, không bắt buộc generate toàn bộ video.
+
+#### 10.10.3. Visual Gallery: template và instance
+
+Gallery chứa visual tĩnh hoặc động có thể chỉnh sửa/tái sử dụng, không chỉ ảnh hoặc video. Hỗ trợ thư viện mặc định và visual do người dùng lưu trong quá trình sản xuất. Ví dụ Binary Tree, Server, Database, Data Flow, Code Block, Array, Graph.
+
+Mỗi `VisualTemplate` gồm ID/version, tên, mô tả, tags/category, engine/mode, source entry và files, asset/dependency references, thumbnail/animation preview, default dimensions/duration, default parameters và parameter schema, default internal animation, default external transform/keyframes nếu có, thông tin giấy phép. Parameter schema nêu rõ kiểu dữ liệu, giới hạn và cách cập nhật runtime hoặc render lại.
+
+Mỗi `VisualInstance` chứa ID độc lập, sceneId, tham chiếu template ID/version nếu có, source snapshot hoặc bản copy-on-write bất biến theo revision, parameter values, identityId tùy chọn, artifact/cache reference và layer contract ở mục 10.8. Template không phải điều kiện bắt buộc để tạo visual. Instance sửa đổi không ảnh hưởng template gốc hoặc scene khác.
+
+Gallery có hai hành động riêng biệt:
+
+- **Add to Canvas:** tạo instance trực tiếp từ template, dùng thiết kế và chuyển động mặc định.
+- **Use as AI Reference:** đưa source, tham số, preview và mô tả template vào context AI; không tự thêm visual lên canvas. Có thể chọn nhiều template hoặc bỏ chọn tất cả.
+
+`Save to Gallery` lưu visual hoàn thiện thành template mới, kèm source, dependencies, parameters và preview. Không tự ghi đè template đã có; cập nhật phiên bản là thao tác riêng. Gallery có thể dùng lại qua nhiều project, lưu nguồn gốc và phiên bản để project cũ vẫn mở được.
+
+#### 10.10.4. Luồng thêm visual
+
+| Thao tác | Hành vi |
+|---|---|
+| Drag from Gallery | Drop tại tọa độ canvas, tạo instance từ template, thêm layer và timeline clip |
+| Generate with AI | Nhập mô tả, chọn engine Auto hoặc cụ thể, chọn reference tùy ý, tạo visual mới |
+| Add Custom Code | Chọn engine, tạo visual với source tối thiểu hợp lệ, mở code editor |
+| Import Asset | Nhập image/video/SVG hoặc source phù hợp; xác định media/live/pre-rendered mode, validate file và dependencies |
+| Duplicate / Copy to Scene | Tạo instance độc lập từ visual hiện tại, giữ style, source và animation; điều chỉnh timing theo scene đích |
+
+Drag/drop cụ thể: xác định scene đích và tọa độ canvas → tạo instance với ID mới → đặt startFrame tại playhead tương đối của scene → lấy duration mặc định (giới hạn phần còn lại của scene, cho phép người dùng mở rộng scene) → khởi tạo runtime hoặc enqueue Manim render → đăng ký layer/clip → chọn visual và mở inspector. Drop ngoài canvas hoặc scene không còn tồn tại phải bị từ chối. Nếu playhead nằm ở cuối scene, yêu cầu chọn vị trí hợp lệ hoặc mở rộng scene; không tạo clip dài 0 frame.
+
+Live visual chạy trực tiếp; Manim hiện thumbnail/placeholder và trạng thái rendering cho đến khi có artifact alpha. Lỗi runtime/render hiển thị tại visual, cho phép retry và sửa source; không làm mất các layer khác. Source và revision đã lưu là cơ sở để render lại.
+
+Layer manager đồng bộ với canvas và timeline: chọn, ẩn/hiện, khóa, xóa, duplicate, đổi zIndex, chỉnh code, Modify with AI, Save to Gallery. Ẩn layer ảnh hưởng output; khóa chỉ ngăn thao tác chỉnh sửa, không ẩn output. Thao tác thêm/xóa/sửa phải hỗ trợ undo/redo và lưu/reopen.
+
+#### 10.10.5. AI trong Editor
+
+| Hành động | Phạm vi |
+|---|---|
+| Generate All Scenes | Tạo visual cho các scene đã chọn để xử lý hàng loạt; mặc định không ghi đè visual đã có |
+| Generate Selected Scene | Tạo một hoặc nhiều visual cho scene hiện tại |
+| Add Visual with AI | Bổ sung visual mới từ mô tả; tùy chọn reference và engine |
+| Regenerate Visual | Tạo lại nội dung bên trong instance đang chọn; giữ external transform/timing trừ khi người dùng yêu cầu khác |
+| Modify Existing Visual | Sửa tham số, source, internal animation hoặc external keyframes của visual đã chọn |
+| Modify Scene | Sửa bố cục, nhiều visual và timing trong phạm vi scene được yêu cầu |
+
+Context tối thiểu: script/narration, visual objective, scene duration, canvas dimensions/FPS, global theme, danh sách visual hiện tại với bounds/zIndex/timing, source và parameters của visual đích, visual references được chọn, identity của visual từ scene trước nếu liên quan, yêu cầu người dùng và project revision.
+
+AI trả về một edit proposal gồm danh sách thao tác có ID đích rõ ràng (create/update/delete visual, update parameters/source/transform/keyframes). Validate schema, engine capability, dependencies, timing, revision; chạy source trong sandbox như mục 10.7. Không ghi đè project hoặc visual ngoài phạm vi yêu cầu. Preview và chấp nhận/undo thay đổi; khi render mới lỗi, giữ bản artifact hợp lệ trước đó nhưng báo rõ là stale. AI không được giới hạn trong template parameters: có thể viết native code mới, custom animation và tạo visual không có reference.
+
+#### 10.10.6. Timeline và âm thanh
+
+Project Timeline hiển thị thứ tự scene, duration, transitions và các audio track toàn project. Scene Timeline hiển thị visual clips/keyframes và phần audio giao với scene đang chọn. Hai chế độ chỉ là hai view của cùng project state, không phải hai timeline độc lập.
+
+`sceneStartFrame` được suy ra từ thứ tự/duration và quy tắc transition của project. MVP có thể dùng cut nối tiếp, chưa yêu cầu overlap transition. Visual lưu startFrame tương đối với scene. Audio có thể dùng absolute startFrame hoặc sceneId + offset (voiceover/SFX gắn scene); phải khai báo rõ kiểu anchor. Khi reorder/resize scene, tính lại clip gắn scene; nhạc nền absolute giữ vị trí trừ khi người dùng chọn di chuyển. Cả preview/export dùng cùng phép biên dịch thời gian.
+
+Voiceover, background music, SFX và ambient là audio track riêng, có trim, move, volume, fade và mute. Không gộp audio vào visual artifact mặc định. Thay đổi lời thoại có thể cần tạo lại voiceover và cập nhật timing, nhưng không bắt buộc render lại visual nếu nội dung/internal timing không đổi.
+
+#### 10.10.7. Tính nhất quán giữa scene
+
+Global Theme quản lý palette, typography, stroke, spacing, background và motion style. Shared Visual Identity dùng identityId để nhận diện cùng đối tượng qua nhiều scene, nhưng mỗi instance vẫn có trạng thái và source override riêng. AI ưu tiên reuse visual phù hợp và giữ nhận diện nếu không có yêu cầu đổi. Copy visual sang scene khác không tự tạo liên kết cập nhật ngược. Transition liên tục xuyên scene là hướng mở rộng; MVP có thể tái sử dụng cùng thiết kế với cut, không giả định renderer tự duy trì trạng thái giữa hai scene.
+
+#### 10.10.8. Schema bổ sung (minh họa)
+
+```typescript
+interface Scene {
+  id: string;
+  title: string;
+  narration: string;
+  visualObjective: string;
+  durationFrames: number;
+  background: string;
+  visualIds: string[];
+  transition?: { type: string; durationFrames: number };
+}
+interface VisualTemplate {
+  id: string;
+  version: string;
+  name: string;
+  description: string;
+  tags: string[];
+  engine: string;
+  mode: "live" | "pre-rendered" | "media";
+  sourceRef: string;
+  assetRefs: string[];
+  defaultParameters: Record<string, unknown>;
+  parameterSchema: Record<string, unknown>;
+  defaultDurationFrames: number;
+  dimensions: { width: number; height: number };
+  previewRef?: string;
+}
+interface VisualInstance extends VisualLayer {
+  sceneId: string;
+  templateRef?: { id: string; version: string };
+  identityId?: string;
+  parameters: Record<string, unknown>;
+  sourceRevision: string;
+  locked: boolean;
+}
+type AudioAnchor =
+  | { type: "project"; startFrame: number }
+  | { type: "scene"; sceneId: string; offsetFrames: number };
+```
+
+Đây là schema bổ sung cho contract 10.8, không phải một schema timeline thứ hai. Project persistence lưu ordered scene IDs, instances, template snapshots/version refs, audio clips, theme, source/assets, revision và render config; artifact là dữ liệu có thể tái tạo. Lựa chọn UI hiện tại (scene đang chọn, playhead, zoom) có thể lưu riêng như editor preferences.
+
+#### 10.10.9. Acceptance tests
+
+- Mở Editor từ script hiện có, tạo scene đúng một lần, không ghi đè khi reopen.
+- Thêm scene trống, duplicate, reorder, split và xóa; ID và timeline/anchor đúng.
+- Kéo template vào canvas: tạo đúng instance, tọa độ, clip, zIndex và selection.
+- Sửa instance không thay đổi template hoặc instance ở scene khác; Save to Gallery và tái sử dụng được.
+- Generate visual không reference và có nhiều reference; reference-only không tự thêm layer; sửa một visual không ảnh hưởng visual ngoài phạm vi.
+- Manim alpha + HTML/SVG đồng thời trong canvas, có internal animation và external keyframe; lỗi layer độc lập.
+- Project/Scene Timeline cùng playhead; reorder scene cập nhật audio gắn scene, giữ nhạc absolute.
+- Undo/redo, save/reopen, seek, preview và export nhất quán; external edit không render lại artifact nội bộ nếu không có dependency thay đổi.
+
+#### 10.10.10. Thứ tự triển khai Editor
+
+P0: kết nối script hiện tại → Scene Manager → layout editor → template/instance schema → Gallery + drag/drop → canvas nhiều layer → HTML/SVG live + Manim alpha → inspector → timeline/keyframes → AI generation/editing → audio tracks → persistence + preview/export. Tích hợp lưu project và test từ đầu theo từng lát cắt chức năng, không đợi cuối mới lưu/test.
+
+P1: Save to Gallery hoàn chỉnh, shared identity xuyên scene, code editor nâng cao, versioning Gallery, undo/redo nâng cao. P0 vẫn cần chỉnh source cơ bản và khả năng lưu template tối thiểu để kiểm chứng vòng tái sử dụng. P2: semantic search, Blender/Three.js và transition/cross-engine interaction nâng cao.
+
+Tận dụng trực tiếp code phù hợp của HyperFrames cho UI/editor/timeline và OpenMontage cho script/scene breakdown theo chiến lược mục 1.4; tự viết test nội bộ, không fork toàn bộ hoặc buộc dùng pipeline upstream. Không mặc định HyperFrames là renderer. Các UI/contract ở đây là thiết kế đề xuất, chưa đối chiếu với code project thực tế.
 
 ## 11. Audio & Post Production
 
@@ -726,6 +875,8 @@ ai-explainer-video/
     └── rendering/
 ```
 
+Bổ sung các module logic cho Editor v1.5 vào cấu trúc hiện có (tên thư mục thực tế theo conventions của project): `scene_manager/`, `visual_gallery/`, `visual_instances/`, `editor/canvas/`, `editor/inspector/`, `editor/timeline/`, `editor/ai_editing/`, `project_persistence/`. Lưu template source/assets và instance overrides riêng; test theo mục 10.10.9.
+
 ## 14. Production Workflow
 
 Brief mẫu: Database Index; đối tượng lập trình viên mới/người học IT; 90 giây; 9:16; Technical Visualization; mô phỏng table scan và B-Tree index, không chỉ sơ đồ tĩnh.
@@ -737,15 +888,15 @@ Brief mẫu: Database Index; đối tượng lập trình viên mới/người h
 | 03. Visual concept | visual_concept.md |
 | 04. Script | script.md |
 | 05. Storyboard | storyboard.json |
-| 06. Voiceover | Audio + timestamp |
-| 07. Code generation | Native Manim scenes và web layers |
+| 06. Open Editor & scene initialization | Scene list từ script/storyboard; visual có thể rỗng; audio + timestamp khi cần |
+| 07. Add/generate visuals | Gallery instances, AI/native Manim scenes và web layers; chỉnh từng scene |
 | 08. Preview rendering | Manim alpha artifact + live web runtime; preview tổng hợp |
 | 09. Editor & Review | editor_project.json + keyframes, timeline, quality report |
 | 10. Repair | Updated source/layers/audio; render lại phần thay đổi |
 | 11. Production rendering | Final MP4 |
 | 12. Publishing preparation | Title, description, thumbnail |
 
-Trong MVP, người dùng phê duyệt visual concept, storyboard và video cuối cùng.
+Trong MVP, người dùng phê duyệt visual concept, storyboard và video cuối cùng. Các bước 06–10 có thể lặp hoặc thực hiện từng scene độc lập; người dùng có thể thêm visual, chỉnh audio, preview hoặc lưu và tiếp tục sau, không cần pipeline khép kín.
 
 ## 15. Implementation Roadmap
 
@@ -779,7 +930,7 @@ Rút kinh nghiệm từ video đầu tiên; tạo skill cốt lõi, visual patte
 Chỉ xây dựng component đã có nhu cầu thực tế. Tách simulation/semantic spec khỏi native visual; không tạo wrapper chung cho mọi API Manim.
 
 ### Phase 5 — Production Pipeline
-CLI dự kiến (chưa triển khai). Render qua adapter theo scene/layer manifest; xuất artifact chuẩn hóa để composition ghép video. Tích hợp editor tối thiểu theo mục 10.7–10.9, lấy code phù hợp từ HyperFrames. Lấy code script/scene breakdown từ OpenMontage trong các phase cần dùng:
+CLI dự kiến (chưa triển khai). Render qua adapter theo scene/layer manifest; xuất artifact chuẩn hóa để composition ghép video. Tích hợp editor tối thiểu theo mục 10.7–10.10, lấy code phù hợp từ HyperFrames. Lấy code script/scene breakdown từ OpenMontage trong các phase cần dùng:
 ```bash
 python tools/create_project.py database-index
 python tools/render_scene.py database-index scene_01
@@ -874,6 +1025,10 @@ MVP chưa hỗ trợ chỉnh riêng native object bên trong artifact đã rende
 - [ ] AI và người dùng sửa cùng manifest, lưu/reopen không mất keyframe; sửa transform không render lại artifact nội bộ.
 - [ ] Kiểm thử seek ngẫu nhiên, trim, playbackRate, pivot, z-order, alpha, frame boundary và đồng bộ preview/export; kiểm tra dependency invalidation khi có anchor/event liên quan.
 - [ ] Pre-production hỗ trợ nội dung đầu vào, script và scene breakdown độc lập; có thể sửa từng scene.
+- [ ] Editor khởi tạo scene từ script, hỗ trợ thêm/duplicate/reorder/split scene và lưu/reopen.
+- [ ] Gallery hỗ trợ drag/drop, dùng làm AI reference tùy chọn, tạo visual mới không reference, template/instance độc lập và Save to Gallery tối thiểu.
+- [ ] Mỗi scene hỗ trợ nhiều visual, AI chỉnh riêng visual hoặc scene; audio tracks riêng và hai timeline view đồng bộ.
+- [ ] Các acceptance tests tại mục 10.10.9 đạt.
 - [ ] Có ít nhất 5 visual explanation patterns.
 - [ ] Có bộ AI skills cốt lõi.
 - [ ] Component library trích xuất từ video thực tế.
@@ -889,7 +1044,7 @@ MVP chưa hỗ trợ chỉnh riêng native object bên trong artifact đã rende
 
 ## 21. Thứ tự triển khai thực tế
 
-**Manim + Web PoC → Video mẫu → Visual Storytelling Skills → Reusable Components → Editor tối thiểu.**
+**Từ trạng thái hiện tại (đã có script): Scene Manager + Editor shell → Gallery/instance + canvas → Manim/Web PoC → timeline + AI editing + audio → preview/export video mẫu → tích lũy visual và skills.** Roadmap tổng thể mục 15 vẫn là tham chiếu, ưu tiên thực tế theo thứ tự mục 10.10.10; không làm lại phần script đã hoàn thành.
 
 Selective Code Reuse được áp dụng xuyên suốt các bước, lấy code theo nhu cầu và tự viết test, không tạo giai đoạn nghiên cứu upstream độc lập.
 
@@ -907,7 +1062,7 @@ Lợi thế cạnh tranh không nằm ở Manim hoặc render tự động, mà 
 | V4 | Multi-engine: thêm từng adapter | Manim không đạt yêu cầu scene cụ thể |
 | V5 | Advanced rendering hoặc fork | Profiling chứng minh giới hạn engine và giải pháp khác không phù hợp |
 
-Không cam kết triển khai V2–V5 theo lịch cố định. Các interface và schema trong phiên bản 1.4 là thiết kế đề xuất, chưa được chạy thử. Giữ phiên bản 1.0 làm bản đối chiếu.
+Không cam kết triển khai V2–V5 theo lịch cố định. Các interface và schema trong phiên bản 1.5 là thiết kế đề xuất, chưa được chạy thử. Giữ phiên bản 1.0 làm bản đối chiếu.
 
 ## Tài liệu tham khảo
 

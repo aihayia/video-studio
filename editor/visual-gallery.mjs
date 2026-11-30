@@ -20,13 +20,13 @@ export const visualTemplates = [
 ].map((template) => ({ ...template, version: 1, engine: 'web', mode: 'live',
   width: 240, height: 160, defaultDurationFrames: 120, license: 'Project-authored' }));
 
-export function instantiateVisual(template, scene, localFrame, position) {
-  const startFrame = Math.max(0, Math.min(scene.durationFrames - 1, localFrame));
+export function instantiateVisual(template, trackId, frame, totalFrames, position) {
+  const startFrame = Math.max(0, Math.min(totalFrames - 1, frame));
   return {
-    id: crypto.randomUUID(), sceneId: scene.id, templateRef: { id: template.id, version: template.version },
+    id: crypto.randomUUID(), trackId, sourceInFrame: 0, templateRef: { id: template.id, version: template.version },
     name: template.name, engine: template.engine, mode: template.mode, source: template.source,
     x: position.x, y: position.y, width: template.width, height: template.height,
-    startFrame, durationFrames: Math.min(template.defaultDurationFrames, scene.durationFrames - startFrame),
+    startFrame, durationFrames: Math.min(template.defaultDurationFrames, totalFrames - startFrame),
     scale: 1, rotation: 0, opacity: 1, zIndex: 0, visible: true, locked: false,
   };
 }
